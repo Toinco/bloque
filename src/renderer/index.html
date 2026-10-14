@@ -1,0 +1,371 @@
+<!doctype html>
+<html lang="es">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self' data: https://cdn.modrinth.com"
+    />
+    <title>Bloque</title>
+    <link rel="stylesheet" href="styles.css" />
+  </head>
+  <body>
+    <aside class="sidebar">
+      <div class="brand">
+        <img id="brand-icon" class="pixel brand-icon" alt="" />
+        <span class="brand-name">Bloque</span>
+      </div>
+
+      <div class="sidebar-label">Tus servers</div>
+      <nav id="server-list" class="server-list" aria-label="Tus servers"></nav>
+
+      <div class="sidebar-actions">
+        <button id="new-server" class="mc-btn mc-green block">+ Nuevo server</button>
+        <button id="join-shared" class="btn btn-ghost block">Unirme a uno compartido</button>
+      </div>
+
+      <div class="sidebar-foot">
+        <span id="tunnel-dot" class="dot"></span>
+        <span id="tunnel-summary">Túnel sin conectar</span>
+      </div>
+    </aside>
+
+    <main class="main">
+      <section id="empty" class="empty" hidden>
+        <div id="empty-blocks" class="empty-blocks" aria-hidden="true"></div>
+        <h1 class="pixel-title">Armá tu server</h1>
+        <p>Elegís la versión, lo prendés y le pasás la dirección a tus amigos. Sin tocar el router.</p>
+        <div class="row center">
+          <button id="empty-new" class="mc-btn mc-green big">Crear server</button>
+          <button id="empty-join" class="btn">Unirme a uno compartido</button>
+        </div>
+      </section>
+
+      <section id="server" class="server" hidden>
+        <header class="hero">
+          <img id="hero-scene" class="pixel hero-scene" alt="" />
+          <div class="hero-shade" aria-hidden="true"></div>
+          <div class="hero-content">
+            <img id="hero-icon" class="pixel hero-icon" alt="" />
+            <div class="hero-text">
+              <h1 id="server-name" class="pixel-title"></h1>
+              <div id="server-chips" class="chips"></div>
+            </div>
+            <div class="hero-actions">
+              <span id="status-pill" class="pill"></span>
+              <button id="power" class="mc-btn mc-green big"></button>
+            </div>
+          </div>
+        </header>
+
+        <div class="stats">
+          <div class="stat">
+            <span class="stat-label">Jugando</span>
+            <span id="stat-players" class="stat-value">—</span>
+            <span id="stat-players-sub" class="stat-sub"></span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">Túnel</span>
+            <span id="stat-tunnel" class="stat-value">—</span>
+            <span id="stat-tunnel-sub" class="stat-sub"></span>
+          </div>
+          <div class="stat">
+            <span class="stat-label">Ping por el túnel</span>
+            <span id="stat-ping" class="stat-value">—</span>
+            <span id="stat-ping-sub" class="stat-sub"></span>
+          </div>
+          <div class="stat">
+            <span class="stat-label" id="stat-world-label">Memoria</span>
+            <span id="stat-world" class="stat-value">—</span>
+            <span id="stat-world-sub" class="stat-sub"></span>
+          </div>
+        </div>
+
+        <div id="shared-banner" class="banner" hidden>
+          <span class="banner-icon" aria-hidden="true">⇄</span>
+          <span id="shared-text"></span>
+        </div>
+
+        <div id="address-card" class="card address-card">
+          <div id="address-unlinked" hidden>
+            <h2>Falta conectar el túnel</h2>
+            <p class="muted">
+              El túnel deja entrar a tus amigos por internet sin abrir puertos en el router y sin mostrar tu IP. Se conecta
+              una sola vez con una cuenta gratis de playit.gg.
+            </p>
+            <button id="link-tunnel" class="mc-btn mc-green">Conectar túnel</button>
+          </div>
+          <div id="address-linking" hidden>
+            <h2>Aprobá la conexión en el navegador</h2>
+            <p class="muted">
+              Se abrió una página de playit.gg. Entrá con tu cuenta (o creá una gratis) y aprobá esta app. Es una sola vez.
+            </p>
+            <div class="row">
+              <button id="reopen-claim" class="btn">Abrir la página de nuevo</button>
+              <button id="cancel-link" class="btn btn-ghost">Cancelar</button>
+            </div>
+          </div>
+          <div id="address-ready" hidden>
+            <div class="address-label">Dirección para tus amigos</div>
+            <div class="address-row">
+              <code id="address-text" class="address-text"></code>
+              <button id="copy-address" class="mc-btn mc-stone">Copiar</button>
+            </div>
+            <p id="address-check" class="check"></p>
+          </div>
+          <p id="tunnel-error" class="error-text" hidden></p>
+          <div id="tunnel-help" class="row" hidden>
+            <button id="retry-tunnel" class="btn">Reintentar</button>
+            <button id="open-playit" class="btn btn-ghost">Abrir mi cuenta de playit</button>
+          </div>
+          <p id="local-hint" class="muted small"></p>
+        </div>
+
+        <nav class="tabs" role="tablist">
+          <button class="tab active" data-tab="console" role="tab"><span class="tab-ico" aria-hidden="true">▤</span>Consola</button>
+          <button class="tab" data-tab="people" role="tab"><span class="tab-ico" aria-hidden="true">☺</span>Jugadores</button>
+          <button class="tab" data-tab="mods" role="tab"><span class="tab-ico" aria-hidden="true">✦</span><span id="tab-mods-label">Mods</span></button>
+          <button class="tab" data-tab="backups" role="tab"><span class="tab-ico" aria-hidden="true">⟲</span>Backups</button>
+          <button class="tab" data-tab="settings" role="tab"><span class="tab-ico" aria-hidden="true">⚙</span>Ajustes</button>
+        </nav>
+
+        <div id="tab-console" class="tab-panel console-panel">
+          <div id="console" class="console" aria-live="off"></div>
+          <form id="command-form" class="command-form">
+            <span class="prompt" aria-hidden="true">&gt;</span>
+            <input id="command-input" type="text" autocomplete="off" spellcheck="false" placeholder="Escribí un comando del server (por ejemplo: time set day)" />
+            <button class="mc-btn mc-stone" type="submit">Enviar</button>
+          </form>
+        </div>
+
+        <div id="tab-people" class="tab-panel panel" hidden>
+          <p id="people-lock" class="note" hidden></p>
+          <label class="switch-row">
+            <span class="switch"><input id="wl-toggle" type="checkbox" /><span class="knob"></span></span>
+            <span>
+              <strong>Solo pueden entrar los de la lista</strong>
+              <span class="muted small block">Recomendado. Así nadie más entra aunque consiga la dirección.</span>
+            </span>
+          </label>
+
+          <form id="wl-form" class="row">
+            <input id="wl-name" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Nombre en el juego (por ejemplo: toinco)" />
+            <button class="mc-btn mc-green" type="submit">Agregar</button>
+          </form>
+          <div id="wl-list" class="list"></div>
+
+          <label id="health-row" class="switch-row">
+            <span class="switch"><input id="health-toggle" type="checkbox" /><span class="knob"></span></span>
+            <span>
+              <strong>Mostrar la vida de los jugadores</strong>
+              <span class="muted small block">
+                Corazones al lado de cada nombre en la lista del Tab, y la vida en números arriba de cada jugador (20 = 10
+                corazones).
+              </span>
+            </span>
+          </label>
+
+          <div id="skins-card" class="card skins-card">
+            <strong>Skins</strong>
+            <p id="skins-text" class="muted small"></p>
+            <div class="row">
+              <button id="skins-install" class="mc-btn mc-green">Activar skins</button>
+              <span id="skins-status" class="muted small"></span>
+            </div>
+          </div>
+        </div>
+
+        <div id="tab-mods" class="tab-panel panel wide" hidden>
+          <p id="mods-vanilla" class="note" hidden>
+            Los servers Vanilla no aceptan mods ni plugins. Para usarlos, creá un server con Paper (plugins) o con Fabric,
+            Forge o NeoForge (mods).
+          </p>
+          <div id="mods-body" class="panel">
+            <div class="section-head">
+              <strong id="mods-installed-title">Instalados</strong>
+              <button id="mods-folder" class="btn btn-ghost">Abrir carpeta</button>
+            </div>
+            <div id="mods-installed" class="list"></div>
+            <p id="mods-note" class="muted small"></p>
+
+            <form id="mods-search" class="row">
+              <input id="mods-query" type="text" autocomplete="off" spellcheck="false" />
+              <button class="mc-btn mc-stone" type="submit">Buscar</button>
+            </form>
+            <div id="mods-results" class="list"></div>
+          </div>
+        </div>
+
+        <div id="tab-backups" class="tab-panel panel" hidden>
+          <label class="switch-row">
+            <span class="switch"><input id="backup-auto" type="checkbox" /><span class="knob"></span></span>
+            <span>
+              <strong>Hacer un backup cada vez que apagás el server</strong>
+              <span class="muted small block">Se guardan los últimos 10. Los que hagas a mano no se borran solos.</span>
+            </span>
+          </label>
+          <div class="row">
+            <button id="backup-now" class="mc-btn mc-green">Hacer backup ahora</button>
+            <button id="backup-folder" class="btn btn-ghost">Abrir carpeta de backups</button>
+            <span id="backup-status" class="muted small"></span>
+          </div>
+          <div id="backup-list" class="list"></div>
+        </div>
+
+        <div id="tab-settings" class="tab-panel panel" hidden>
+          <label class="field">
+            <span class="field-label">Nombre</span>
+            <input id="set-name" type="text" maxlength="40" />
+          </label>
+
+          <div class="field">
+            <span class="field-label">Memoria RAM para el server: <strong id="set-ram-value"></strong></span>
+            <input id="set-ram" type="range" step="512" />
+            <span id="set-ram-hint" class="muted small"></span>
+          </div>
+
+          <label class="switch-row">
+            <span class="switch"><input id="set-offline" type="checkbox" /><span class="knob"></span></span>
+            <span>
+              <strong>Dejar entrar cuentas no premium</strong>
+              <span class="muted small block">
+                El server no verifica las cuentas con Mojang, así que cualquiera puede entrar usando el nombre de otro jugador.
+                Usalo junto con la lista de jugadores.
+              </span>
+            </span>
+          </label>
+
+          <div class="row">
+            <button id="save-settings" class="mc-btn mc-green">Guardar</button>
+            <span id="settings-saved" class="muted small"></span>
+          </div>
+
+          <div class="card share-card">
+            <div class="share-head">
+              <span class="banner-icon" aria-hidden="true">⇄</span>
+              <strong>Jugar desde varias compus</strong>
+            </div>
+            <div id="share-off" class="panel">
+              <p class="muted small">
+                Compartí este server con tus amigos para que cualquiera lo pueda prender desde su compu, con el mismo mundo.
+                El server se guarda en una carpeta de Google Drive, Dropbox, OneDrive o iCloud Drive que compartís con ellos
+                desde esa app. Ellos instalan Bloque y tocan "Unirme a uno compartido".
+              </p>
+              <label class="switch-row compact">
+                <span class="switch"><input id="share-tunnel" type="checkbox" checked /><span class="knob"></span></span>
+                <span>
+                  <strong>Compartir también el túnel</strong>
+                  <span id="share-tunnel-hint" class="muted small block">
+                    La dirección para entrar es siempre la misma, lo prenda quien lo prenda. Quienes tengan la carpeta pueden
+                    usar tu túnel de playit.
+                  </span>
+                </span>
+              </label>
+              <button id="share-server" class="mc-btn mc-green self-start">Compartir este server…</button>
+            </div>
+            <div id="share-on" hidden>
+              <p id="share-folder" class="muted small"></p>
+              <p class="muted small">
+                Al prenderlo, la app trae la última versión del mundo. Al apagarlo, lo sube para que lo puedan prender los
+                demás. Borrarlo acá solo lo saca de esta compu: la carpeta compartida no se toca.
+              </p>
+            </div>
+          </div>
+
+          <div class="row">
+            <button id="open-folder" class="btn">Abrir carpeta del server</button>
+            <button id="unlink-tunnel" class="btn btn-ghost" hidden>Desconectar túnel de playit</button>
+            <span class="spacer"></span>
+            <button id="delete-server" class="btn btn-danger">Borrar server</button>
+          </div>
+        </div>
+      </section>
+    </main>
+
+    <div id="modal-create" class="modal" hidden>
+      <form id="create-form" class="dialog">
+        <h2 class="pixel-title">Nuevo server</h2>
+
+        <div id="create-fields" class="panel">
+          <label class="field">
+            <span class="field-label">Nombre</span>
+            <input id="new-name" type="text" maxlength="40" placeholder="El server de los pibes" />
+          </label>
+
+          <div class="field">
+            <span class="field-label">Tipo</span>
+            <div class="type-grid" id="type-grid"></div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Versión de Minecraft</span>
+            <div class="row">
+              <select id="new-version"></select>
+              <label class="check-inline"><input id="new-snapshots" type="checkbox" /> Mostrar snapshots</label>
+            </div>
+          </div>
+
+          <div class="field">
+            <span class="field-label">Memoria RAM: <strong id="new-ram-value"></strong></span>
+            <input id="new-ram" type="range" step="512" />
+            <span id="new-ram-hint" class="muted small"></span>
+          </div>
+
+          <label class="switch-row">
+            <span class="switch"><input id="new-offline" type="checkbox" /><span class="knob"></span></span>
+            <span>
+              <strong>Dejar entrar cuentas no premium</strong>
+              <span class="muted small block">Menos seguro: cualquiera puede entrar con el nombre de otro jugador.</span>
+            </span>
+          </label>
+        </div>
+
+        <div id="create-progress" class="progress-box" hidden>
+          <img id="progress-icon" class="pixel progress-icon spin" alt="" />
+          <p id="progress-label"></p>
+          <div class="progress"><div id="progress-bar" class="progress-bar"></div></div>
+        </div>
+
+        <p id="create-error" class="error-text" hidden></p>
+        <div class="dialog-actions">
+          <button id="create-cancel" type="button" class="btn btn-ghost">Cancelar</button>
+          <button id="create-submit" type="submit" class="mc-btn mc-green">Crear server</button>
+        </div>
+      </form>
+    </div>
+
+    <div id="modal-eula" class="modal" hidden>
+      <div class="dialog dialog-narrow">
+        <h2 class="pixel-title">Licencia de Minecraft</h2>
+        <p>Para prender un server, Mojang pide que aceptes su acuerdo de licencia (EULA). Es un acuerdo entre vos y Mojang.</p>
+        <button id="eula-read" class="btn btn-ghost self-start">Leer el EULA de Minecraft</button>
+        <div class="dialog-actions">
+          <button id="eula-cancel" class="btn btn-ghost">Cancelar</button>
+          <button id="eula-accept" class="mc-btn mc-green">Acepto el EULA</button>
+        </div>
+      </div>
+    </div>
+
+    <div id="modal-confirm" class="modal" hidden>
+      <div class="dialog dialog-narrow">
+        <h2 id="confirm-title" class="pixel-title"></h2>
+        <p id="confirm-text"></p>
+        <div class="dialog-actions">
+          <button id="confirm-cancel" class="btn btn-ghost">Cancelar</button>
+          <button id="confirm-ok" class="mc-btn mc-red"></button>
+        </div>
+      </div>
+    </div>
+
+    <div id="busy" class="modal" hidden>
+      <div class="dialog dialog-narrow busy-dialog">
+        <img id="busy-icon" class="pixel progress-icon spin" alt="" />
+        <p id="busy-text"></p>
+      </div>
+    </div>
+
+    <div id="toast" class="toast" hidden></div>
+    <script src="pixels.js"></script>
+    <script src="app.js"></script>
+  </body>
+</html>
