@@ -3,7 +3,16 @@ const path = require('path');
 const crypto = require('crypto');
 const { fetchJson } = require('./download');
 
-const NAME_RE = /^[A-Za-z0-9_]{1,16}$/;
+// Los jugadores de Bedrock (con Floodgate) llevan un punto adelante del nombre.
+const NAME_RE = /^\.?[A-Za-z0-9_]{1,16}$/;
+
+// Roles simples, sin escribir comandos. "jugador" es el normal.
+const ROLES = {
+  admin: { label: 'Admin', text: 'Puede usar todos los comandos.' },
+  constructor: { label: 'Constructor', text: 'Juega en modo creativo.' },
+  jugador: { label: 'Jugador', text: 'Juega normal.' },
+  visitante: { label: 'Visitante', text: 'Puede mirar y recorrer, pero no romper ni poner bloques.' },
+};
 
 function checkName(name) {
   const clean = String(name || '').trim();
@@ -92,9 +101,14 @@ class Players {
     for (const p of whitelist) entry(p.name).listed = true;
     for (const o of ops) entry(o.name).admin = true;
     for (const name of online) entry(name);
+    const meta = await this.store.get(id);
+    const roles = meta.roles || {};
+    for (const [key, role] of Object.entries(roles)) if (people.has(key)) people.get(key).role = role;
+    for (const person of people.values()) if (!person.role) person.role = person.admin ? 'admin' : 'jugador';
     return {
       whitelistOn: enabled === 'true',
       players: [...people.values()].sort((a, b) => a.name.localeCompare(b.name)),
+      roles: ROLES,
     };
   }
 
@@ -120,6 +134,39 @@ class Players {
     return this.get(id);
   }
 
+  // Cambia el rol de un jugador: lo guarda (viaja con el server compartido) y,
+  // si el server está prendido, lo aplica en el momento.
+  async setRole(id, rawName, role) {
+    const name = checkName(rawName);
+    if (!ROLES[role]) throw new Error('Rol desconocido.');
+    const meta = await this.store.get(id);
+    const roles = { ...(meta.roles || {}) };
+    if (role === 'jugador') delete roles[name.toLowerCase()];
+    else roles[name.toLowerCase()] = role;
+    await this.store.setFlags(id, { roles });
+    if (this.running(id)) {
+      const defaultMode = (await this.defaultGamemode(id)) || 'survival';
+      for (const command of roleCommands(name, role, defaultMode)) this.runner.sendCommand(command);
+      return this.afterCommand(id);
+    }
+    return this.setAdmin(id, name, role === 'admin');
+  }
+
+  async defaultGamemode(id) {
+    const value = await readProperty(path.join(this.store.dir(id), 'server.properties'), 'gamemode');
+    const modes = ['survival', 'creative', 'adventure', 'spectator'];
+    return /^\d$/.test(value || '') ? modes[Number(value)] : value;
+  }
+
+  // Al entrar alguien con rol, se le pone el modo de juego que corresponde.
+  async onJoin(id, name) {
+    const meta = await this.store.get(id).catch(() => null);
+    const role = meta && meta.roles && meta.roles[name.toLowerCase()];
+    if (!role || !this.runner.proc) return;
+    if (role === 'constructor') this.runner.sendCommand(`gamemode creative ${name}`, { echo: false });
+    if (role === 'visitante') this.runner.sendCommand(`gamemode adventure ${name}`, { echo: false });
+  }
+
   async afterCommand(id) {
     // El server tarda un instante en guardar la lista después del comando.
     await new Promise((resolve) => setTimeout(resolve, 600));
@@ -128,6 +175,12 @@ class Players {
 
   async add(id, rawName) {
     const name = checkName(rawName);
+    // Jugadores de Bedrock: los agrega Floodgate, con el server prendido.
+    if (name.startsWith('.')) {
+      if (!this.running(id)) throw new Error('Para agregar a un jugador de Bedrock, prendé el server primero.');
+      this.runner.sendCommand(`fwhitelist add ${name.slice(1)}`);
+      return this.afterCommand(id);
+    }
     const entry = await this.identity(id, name);
     if (this.running(id)) {
       this.runner.sendCommand(`whitelist add ${entry.name}`);
@@ -162,4 +215,10 @@ class Players {
   }
 }
 
-module.exports = { Players, offlineUuid };
+function roleCommands(name, role, defaultMode) {
+  if (role === 'admin') return [`op ${name}`];
+  const mode = role === 'constructor' ? 'creative' : role === 'visitante' ? 'adventure' : defaultMode;
+  return [`deop ${name}`, `gamemode ${mode} ${name}`];
+}
+
+module.exports = { Players, offlineUuid, ROLES };

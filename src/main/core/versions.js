@@ -140,7 +140,9 @@ async function mojangInfo(mcVersion) {
 }
 
 // Devuelve { url, sha1?, sha256?, javaMajor, releaseTime } del .jar que hay que descargar.
-async function resolveServerJar(type, mcVersion) {
+// loaderVersion sirve para pedir una versión puntual del cargador de mods (por
+// ejemplo, la que pide un modpack); si no, se usa la última estable.
+async function resolveServerJar(type, mcVersion, { loaderVersion } = {}) {
   const info = await mojangInfo(mcVersion);
 
   if (type === 'vanilla') {
@@ -165,14 +167,14 @@ async function resolveServerJar(type, mcVersion) {
       cached('fabric:loader', 10 * 60 * 1000, () => fetchJson(`${FABRIC_META}/loader`)),
       cached('fabric:installer', 10 * 60 * 1000, () => fetchJson(`${FABRIC_META}/installer`)),
     ]);
-    const loader = (loaders.find((l) => l.stable) || loaders[0]).version;
+    const loader = loaderVersion || (loaders.find((l) => l.stable) || loaders[0]).version;
     const installer = (installers.find((i) => i.stable) || installers[0]).version;
     const url = `${FABRIC_META}/loader/${encodeURIComponent(mcVersion)}/${loader}/${installer}/server/jar`;
-    return { url, ...info };
+    return { url, loaderVersion: loader, ...info };
   }
 
   if (type === 'forge') {
-    const entry = (await forgeVersions()).get(mcVersion);
+    const entry = loaderVersion ? { version: loaderVersion } : (await forgeVersions()).get(mcVersion);
     if (!entry) throw new Error(`Forge no tiene versión para Minecraft ${mcVersion}.`);
     const artifact = await forgeArtifact(mcVersion, entry.version);
     return {
@@ -184,7 +186,7 @@ async function resolveServerJar(type, mcVersion) {
   }
 
   if (type === 'neoforge') {
-    const entry = (await neoforgeVersions()).get(mcVersion);
+    const entry = loaderVersion ? { version: loaderVersion } : (await neoforgeVersions()).get(mcVersion);
     if (!entry) throw new Error(`NeoForge no tiene versión para Minecraft ${mcVersion}.`);
     return {
       url: `${NEOFORGE_MAVEN}/${entry.version}/neoforge-${entry.version}-installer.jar`,
@@ -197,4 +199,11 @@ async function resolveServerJar(type, mcVersion) {
   throw new Error(`Tipo de server desconocido: ${type}`);
 }
 
-module.exports = { SERVER_TYPES, listVersions, resolveServerJar };
+// Fabric y los Forge necesitan la versión del cargador para armar el perfil del
+// juego de cada jugador (ver client.js).
+async function fabricLoaderFor(mcVersion) {
+  const loaders = await cached('fabric:loader', 10 * 60 * 1000, () => fetchJson(`${FABRIC_META}/loader`));
+  return (loaders.find((l) => l.stable) || loaders[0]).version;
+}
+
+module.exports = { SERVER_TYPES, listVersions, resolveServerJar, compareMc, mojangVersion, fabricLoaderFor, FABRIC_META, FORGE_MAVEN, NEOFORGE_MAVEN, forgeArtifact };

@@ -4,6 +4,7 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFile, execFileSync } = require('child_process');
 const { promisify } = require('util');
+const { SyncStore, manifestName } = require('./sync');
 
 const execFileAsync = promisify(execFile);
 
@@ -14,6 +15,10 @@ const execFileAsync = promisify(execFile);
 //
 // Nunca se juega directo sobre la carpeta sincronizada: los programas de
 // sincronización pueden pisar o romper archivos que el server está escribiendo.
+//
+// Formato 1 (Bloque 0.2): un servidor.zip con todo. Formato 2: por partes, ver
+// sync.js. Los servers en formato 1 se siguen pudiendo bajar y pasan solos al
+// formato 2 la primera vez que se suben.
 
 const INFO_FILE = 'bloque-compartido.json';
 const STATE_FILE = 'estado.json';
@@ -21,6 +26,7 @@ const LOCK_FILE = 'prendido.json';
 const TUNNEL_FILE = 'tunel.json';
 const ARCHIVE = 'servidor.zip';
 const SETTINGS_IN_ARCHIVE = 'bloque-ajustes.json';
+const FORMAT = 2;
 
 // Si quien lo prendió deja de avisar por este tiempo, se asume que se le cortó
 // la luz o internet y otro puede prenderlo.
@@ -28,14 +34,36 @@ const LOCK_STALE_MS = 3 * 60 * 1000;
 const HEARTBEAT_MS = 30 * 1000;
 
 // Ajustes que viajan con el server (el resto, como la RAM, es de cada compu).
-const SHARED_KEYS = ['name', 'onlineMode', 'showHealth', 'healthApplied', 'addons', 'loaderVersion', 'launch'];
+const SHARED_KEYS = [
+  'name',
+  'onlineMode',
+  'showHealth',
+  'healthApplied',
+  'addons',
+  'loaderVersion',
+  'launch',
+  'mcVersion',
+  'releaseTime',
+  'javaMajor',
+  'roles',
+  'gamerules',
+  'autoRestart',
+  'restartEveryHours',
+  'idleStopMinutes',
+  'discordWebhook',
+  'bedrock',
+  'resourcePack',
+  'bluemap',
+];
 
 // Lo que cada compu vuelve a descargar sola y no hace falta subir. Forge y
 // NeoForge necesitan su carpeta libraries, porque la arma su instalador.
 function excluded(meta) {
-  const always = ['logs', 'crash-reports', '.restaurando', 'bloque.json', SETTINGS_IN_ARCHIVE];
+  const always = ['logs', 'crash-reports', '.restaurando', '.importando', 'bloque.json', SETTINGS_IN_ARCHIVE];
+  // BlueMap guarda el mapa ya dibujado: se puede volver a dibujar y pesa mucho.
+  const heavy = ['bluemap'];
   const regenerated = ['libraries', 'versions', 'cache', '.fabric'];
-  return new Set(meta.type === 'forge' || meta.type === 'neoforge' ? always : [...always, ...regenerated]);
+  return new Set(meta.type === 'forge' || meta.type === 'neoforge' ? [...always, ...heavy] : [...always, ...heavy, ...regenerated]);
 }
 
 async function readJson(file) {
@@ -77,12 +105,56 @@ function defaultMachineName() {
   return /^[\d.]+$/.test(computer) || !computer ? person : `${person} (${computer})`;
 }
 
+// Código corto para invitar: sale del identificador del server compartido.
+function inviteCode(sharedId) {
+  const hex = String(sharedId).replace(/-/g, '').slice(0, 10).toUpperCase();
+  return `${hex.slice(0, 5)}-${hex.slice(5)}`;
+}
+
+function codeMatches(sharedId, code) {
+  const clean = String(code || '').replace(/[^0-9a-f]/gi, '').toLowerCase();
+  return clean.length >= 8 && String(sharedId).replace(/-/g, '').toLowerCase().startsWith(clean);
+}
+
+// Carpetas donde suelen estar Google Drive, Dropbox, OneDrive e iCloud Drive.
+function cloudRoots() {
+  const home = os.homedir();
+  const roots = [];
+  const addChildren = (dir, filter) => {
+    try {
+      for (const name of fs.readdirSync(dir)) if (!filter || filter(name)) roots.push(path.join(dir, name));
+    } catch {
+      // No existe en esta compu.
+    }
+  };
+  if (process.platform === 'darwin') {
+    addChildren(path.join(home, 'Library', 'CloudStorage'));
+    roots.push(path.join(home, 'Library', 'Mobile Documents', 'com~apple~CloudDocs'));
+    roots.push(path.join(home, 'Dropbox'), path.join(home, 'Google Drive'));
+  } else if (process.platform === 'win32') {
+    for (const letter of 'DEFGHIJKLMNOPQRSTUVWXYZ') roots.push(`${letter}:\\`);
+    roots.push(path.join(home, 'Dropbox'), path.join(home, 'iCloudDrive'), path.join(home, 'Google Drive'));
+    if (process.env.OneDrive) roots.push(process.env.OneDrive);
+    addChildren(home, (name) => /^OneDrive/i.test(name));
+  } else {
+    roots.push(path.join(home, 'Dropbox'));
+  }
+  return [...new Set(roots)].filter((r) => {
+    try {
+      return fs.statSync(r).isDirectory();
+    } catch {
+      return false;
+    }
+  });
+}
+
 class Shared {
   constructor(store, dataDir) {
     this.store = store;
     this.dataDir = dataDir;
     this.heartbeats = new Map();
     this.machine = null;
+    this.sync = new SyncStore(dataDir);
   }
 
   // Identifica a esta compu, para saber quién tiene el server prendido.
@@ -107,53 +179,69 @@ class Shared {
     return meta.shared.folder;
   }
 
-  async pack(meta, dest) {
-    const dir = this.store.dir(meta.id);
-    const skip = excluded(meta);
-    const settings = Object.fromEntries(SHARED_KEYS.map((k) => [k, meta[k] === undefined ? null : meta[k]]));
-    await writeJson(path.join(dir, SETTINGS_IN_ARCHIVE), settings);
-    const entries = (await fs.promises.readdir(dir)).filter((name) => !skip.has(name) && !name.endsWith('.part'));
-    entries.push(SETTINGS_IN_ARCHIVE);
-    await execFileAsync('tar', ['-c', '-f', dest, '--format', 'zip', '-C', dir, ...new Set(entries)], {
-      maxBuffer: 64 * 1024 * 1024,
-    });
-    await fs.promises.rm(path.join(dir, SETTINGS_IN_ARCHIVE), { force: true });
+  sharedSettings(meta) {
+    return Object.fromEntries(SHARED_KEYS.map((k) => [k, meta[k] === undefined ? null : meta[k]]));
   }
 
   // Sube la versión local a la carpeta compartida. Si mientras tanto otro subió
-  // una versión más nueva, no la pisa: guarda la propia aparte.
-  async push(meta) {
+  // una versión más nueva, no la pisa: guarda la propia aparte, como conflicto.
+  async push(meta, onProgress) {
     const folder = this.folderOf(meta);
     const me = await this.me();
     const state = (await readJson(path.join(folder, STATE_FILE))) || { version: 0 };
-    const tmp = path.join(folder, `${ARCHIVE}.subiendo`);
-    await fs.promises.rm(tmp, { force: true });
-    await this.pack(meta, tmp);
+    const info = { savedAt: new Date().toISOString(), savedBy: me.name, settings: this.sharedSettings(meta) };
+    const dir = this.store.dir(meta.id);
 
     if (state.version !== meta.shared.version) {
       const safeName = me.name.replace(/[^\w-]+/g, '_');
-      const conflict = `servidor-conflicto-${safeName}-${Date.now()}.zip`;
-      await fs.promises.rename(tmp, path.join(folder, conflict));
+      const name = `conflicto-${safeName}-${Date.now()}.json`;
+      await this.sync.upload(folder, dir, meta.id, excluded(meta), { ...info, version: null, conflict: true }, name, onProgress);
       throw new Error(
-        `Otra persona guardó el server mientras lo tenías prendido. Para no pisar su mundo, el tuyo quedó guardado aparte como "${conflict}" en la carpeta compartida.`,
+        'Otra persona guardó el server mientras lo tenías prendido. Para no pisar su mundo, el tuyo quedó guardado aparte: lo podés recuperar desde Historial de versiones.',
       );
     }
 
-    const hash = await sha256(tmp);
-    const size = (await fs.promises.stat(tmp)).size;
-    await fs.promises.rename(tmp, path.join(folder, ARCHIVE));
-    const next = { version: state.version + 1, sha256: hash, size, savedAt: new Date().toISOString(), savedBy: me.name };
-    await writeJson(path.join(folder, STATE_FILE), next);
-    return this.store.setFlags(meta.id, { shared: { ...meta.shared, version: next.version } });
+    const version = state.version + 1;
+    const name = manifestName(version);
+    const manifest = await this.sync.upload(folder, dir, meta.id, excluded(meta), { ...info, version }, name, onProgress);
+    await writeJson(path.join(folder, STATE_FILE), {
+      format: FORMAT,
+      version,
+      manifest: name,
+      size: manifest.size,
+      savedAt: info.savedAt,
+      savedBy: me.name,
+    });
+    // El .zip del formato viejo ya no hace falta.
+    await fs.promises.rm(path.join(folder, ARCHIVE), { force: true });
+    await this.setInfo(meta, { format: FORMAT, mcVersion: meta.mcVersion, releaseTime: meta.releaseTime, javaMajor: meta.javaMajor });
+    this.sync.prune(folder).catch(() => {});
+    return this.store.setFlags(meta.id, { shared: { ...meta.shared, version } });
   }
 
   // Trae la última versión de la carpeta compartida, si es más nueva que la local.
-  async pull(meta) {
+  async pull(meta, onProgress) {
     const folder = this.folderOf(meta);
     const state = await readJson(path.join(folder, STATE_FILE));
     if (!state) throw new Error('La carpeta compartida todavía no terminó de sincronizarse. Esperá un poco.');
     if (state.version === meta.shared.version) return meta;
+    if ((state.format || 1) < 2) return this.pullZip(meta, folder, state);
+    if (state.format > FORMAT) throw new Error('Este server se guardó con una versión más nueva de Bloque. Actualizá la app.');
 
+    const manifest = await this.sync.manifest(folder, state.manifest || manifestName(state.version));
+    if (!manifest) throw new Error('La carpeta compartida todavía no terminó de sincronizarse. Esperá un poco y probá de nuevo.');
+    await fs.promises.mkdir(this.store.dir(meta.id), { recursive: true });
+    await this.sync.download(folder, this.store.dir(meta.id), meta.id, excluded(meta), manifest, onProgress);
+    return this.applySettings(meta, manifest.settings, state.version);
+  }
+
+  async applySettings(meta, settings, version) {
+    const merged = Object.fromEntries(Object.entries(settings || {}).filter(([k]) => SHARED_KEYS.includes(k)));
+    return this.store.setFlags(meta.id, { ...merged, shared: { ...meta.shared, version } });
+  }
+
+  // Formato 1: un .zip con todo el server.
+  async pullZip(meta, folder, state) {
     const archive = path.join(folder, ARCHIVE);
     const ready = fs.existsSync(archive) && (await fs.promises.stat(archive)).size === state.size && (await sha256(archive)) === state.sha256;
     if (!ready) {
@@ -182,11 +270,33 @@ class Shared {
         await fs.promises.rm(path.join(dir, name), { recursive: true, force: true });
         await fs.promises.rename(path.join(staging, name), path.join(dir, name));
       }
-      const merged = Object.fromEntries(Object.entries(settings).filter(([k]) => SHARED_KEYS.includes(k)));
-      return this.store.setFlags(meta.id, { ...merged, shared: { ...meta.shared, version: state.version } });
+      return this.applySettings(meta, settings, state.version);
     } finally {
       await fs.promises.rm(staging, { recursive: true, force: true });
     }
+  }
+
+  // Versiones guardadas en la carpeta compartida (las últimas 15 y los conflictos).
+  async versions(meta) {
+    const folder = this.folderOf(meta);
+    const state = await readJson(path.join(folder, STATE_FILE));
+    const list = await this.sync.listVersions(folder);
+    return list.map((v) => ({ ...v, current: Boolean(state && v.version === state.version) }));
+  }
+
+  // Vuelve el server a una versión guardada: la baja y la sube como la más nueva
+  // (así la versión de ahora también queda en el historial).
+  async restoreVersion(id, name) {
+    if (!/^(\d+|conflicto-[\w-]+)\.json$/.test(name)) throw new Error('Versión inválida.');
+    return this.withSession(id, async () => {
+      const meta = await this.store.get(id);
+      const folder = this.folderOf(meta);
+      const manifest = await this.sync.manifest(folder, name);
+      if (!manifest) throw new Error('Esa versión ya no está en la carpeta compartida.');
+      await this.sync.download(folder, this.store.dir(id), id, excluded(meta), manifest);
+      const settings = Object.fromEntries(Object.entries(manifest.settings || {}).filter(([k]) => SHARED_KEYS.includes(k)));
+      await this.store.setFlags(id, settings);
+    });
   }
 
   async lockInfo(meta) {
@@ -206,23 +316,33 @@ class Shared {
       throw new Error(`Lo tiene prendido ${lock.host}. Cuando lo apague, vas a poder prenderlo vos.`);
     }
     const now = new Date().toISOString();
-    await writeJson(path.join(folder, LOCK_FILE), { host: me.name, machineId: me.id, startedAt: now, heartbeatAt: now });
+    await writeJson(path.join(folder, LOCK_FILE), { host: me.name, machineId: me.id, startedAt: now, heartbeatAt: now, players: [] });
   }
 
-  startHeartbeat(meta) {
+  // Cada 30 segundos avisa que sigue prendido, y quién está jugando: así los
+  // demás lo ven en su app aunque no estén en el server.
+  startHeartbeat(meta, extra = () => ({})) {
     this.stopHeartbeat(meta.id);
     const folder = meta.shared.folder;
-    const timer = setInterval(async () => {
+    const beat = async () => {
       const me = await this.me();
       const file = path.join(folder, LOCK_FILE);
       const lock = await readJson(file);
-      if (lock && lock.machineId === me.id) await writeJson(file, { ...lock, heartbeatAt: new Date().toISOString() }).catch(() => {});
-    }, HEARTBEAT_MS);
-    this.heartbeats.set(meta.id, timer);
+      if (lock && lock.machineId === me.id) await writeJson(file, { ...lock, ...extra(), heartbeatAt: new Date().toISOString() }).catch(() => {});
+    };
+    const timer = setInterval(() => beat().catch(() => {}), HEARTBEAT_MS);
+    this.heartbeats.set(meta.id, { timer, beat });
+  }
+
+  // Manda un aviso en el momento (por ejemplo, cuando entra alguien).
+  beatNow(id) {
+    const entry = this.heartbeats.get(id);
+    if (entry) entry.beat().catch(() => {});
   }
 
   stopHeartbeat(id) {
-    clearInterval(this.heartbeats.get(id));
+    const entry = this.heartbeats.get(id);
+    if (entry) clearInterval(entry.timer);
     this.heartbeats.delete(id);
   }
 
@@ -258,8 +378,9 @@ class Shared {
     if (existing) throw new Error('Esa carpeta ya tiene otro server compartido. Elegí una carpeta vacía.');
 
     const info = {
-      format: 1,
+      format: FORMAT,
       sharedId: crypto.randomUUID(),
+      name: meta.name,
       type: meta.type,
       mcVersion: meta.mcVersion,
       releaseTime: meta.releaseTime,
@@ -287,7 +408,7 @@ class Shared {
     const id = `compartido-${crypto.randomBytes(3).toString('hex')}`;
     const meta = {
       id,
-      name: 'Server compartido',
+      name: info.name || 'Server compartido',
       type: info.type,
       mcVersion: info.mcVersion,
       releaseTime: info.releaseTime,
@@ -309,6 +430,41 @@ class Shared {
     }
   }
 
+  // Busca en Google Drive, Dropbox, OneDrive e iCloud de esta compu la carpeta
+  // compartida que corresponde a un código de invitación.
+  async findByCode(code) {
+    const deadline = Date.now() + 20000;
+    const queue = cloudRoots().map((dir) => ({ dir, depth: 0 }));
+    while (queue.length && Date.now() < deadline) {
+      const { dir, depth } = queue.shift();
+      const info = await readJson(path.join(dir, INFO_FILE));
+      if (info && codeMatches(info.sharedId, code)) return dir;
+      if (depth >= 4) continue;
+      let entries = [];
+      try {
+        entries = await fs.promises.readdir(dir, { withFileTypes: true });
+      } catch {
+        continue;
+      }
+      for (const entry of entries) {
+        if (!entry.isDirectory() || entry.name.startsWith('.') || /^(node_modules|Library|AppData|\$RECYCLE\.BIN|System Volume Information|Windows|Program Files.*)$/i.test(entry.name)) continue;
+        queue.push({ dir: path.join(dir, entry.name), depth: depth + 1 });
+      }
+    }
+    return null;
+  }
+
+  async joinByCode(code) {
+    if (String(code || '').replace(/[^0-9a-f]/gi, '').length < 8) throw new Error('El código tiene 10 letras y números, por ejemplo 7F3A9-1C2B4.');
+    const folder = await this.findByCode(code);
+    if (!folder) {
+      throw new Error(
+        'No encontré esa carpeta en tu compu. Primero aceptá la carpeta compartida en Google Drive (si es de Drive, agregala a "Mi unidad" con "Agregar acceso directo") y esperá a que se sincronice.',
+      );
+    }
+    return this.join(folder);
+  }
+
   async status(meta) {
     if (!meta.shared) return null;
     const folder = meta.shared.folder;
@@ -324,11 +480,16 @@ class Shared {
       available: true,
       host: lock ? lock.host : null,
       hostIsMe: Boolean(lock && lock.machineId === me.id),
+      startedAt: lock ? lock.startedAt : null,
+      players: lock && Array.isArray(lock.players) ? lock.players : [],
       savedAt: state ? state.savedAt : null,
       savedBy: state ? state.savedBy : null,
       upToDate: Boolean(state && state.version === meta.shared.version),
       hasTunnel: Boolean(tunnel && tunnel.secret),
       address: info ? info.address : null,
+      bedrockAddress: info ? info.bedrockAddress || null : null,
+      code: info ? inviteCode(info.sharedId) : null,
+      format: state ? state.format || 1 : null,
     };
   }
 
@@ -338,11 +499,19 @@ class Shared {
     return tunnel && /^[0-9a-f]+$/i.test(tunnel.secret || '') ? tunnel.secret : null;
   }
 
-  async setAddress(meta, address) {
+  async setInfo(meta, patch) {
     const file = path.join(meta.shared.folder, INFO_FILE);
     const info = await readJson(file);
-    if (info && info.address !== address) await writeJson(file, { ...info, address });
+    if (!info) return;
+    const changed = Object.entries(patch).some(([k, v]) => info[k] !== v);
+    if (changed) await writeJson(file, { ...info, ...patch });
+  }
+
+  async setAddress(meta, address, bedrockAddress) {
+    const patch = { address };
+    if (bedrockAddress !== undefined) patch.bedrockAddress = bedrockAddress;
+    await this.setInfo(meta, patch);
   }
 }
 
-module.exports = { Shared };
+module.exports = { Shared, inviteCode, cloudRoots, INFO_FILE, excluded };

@@ -21,11 +21,18 @@ function target(meta) {
   return t;
 }
 
-async function latestVersion(project, meta) {
-  const { loaders } = target(meta);
-  const query = `loaders=${encodeURIComponent(JSON.stringify(loaders))}&game_versions=${encodeURIComponent(JSON.stringify([meta.mcVersion]))}`;
+function supportsAddons(meta) {
+  return Boolean(TARGETS[meta.type]);
+}
+
+async function latestVersion(project, meta, mcVersion = meta.mcVersion, loaders = target(meta).loaders) {
+  const query = `loaders=${encodeURIComponent(JSON.stringify(loaders))}&game_versions=${encodeURIComponent(JSON.stringify([mcVersion]))}`;
   const versions = await fetchJson(`${MODRINTH}/project/${encodeURIComponent(project)}/version?${query}`);
   return versions.find((v) => v.version_type === 'release') || versions[0] || null;
+}
+
+function primaryFile(version) {
+  return version.files.find((f) => f.primary) || version.files[0];
 }
 
 // Instala un proyecto de Modrinth y las dependencias que exige. Devuelve los
@@ -38,7 +45,7 @@ async function installProject(serverDir, meta, project, seen = new Set()) {
   if (!version) {
     throw new Error(`Todavía no hay una versión de ${project} para ${meta.type} ${meta.mcVersion}.`);
   }
-  const file = version.files.find((f) => f.primary) || version.files[0];
+  const file = primaryFile(version);
   const dir = path.join(serverDir, target(meta).dir);
   await downloadFile(file.url, path.join(dir, file.filename), { sha1: file.hashes.sha1 });
 
@@ -51,21 +58,28 @@ async function installProject(serverDir, meta, project, seen = new Set()) {
   return installed;
 }
 
-// Busca plugins (Paper) o mods (Fabric, Forge, NeoForge) compatibles con la
-// versión del server.
-async function search(meta, query) {
+// Qué se busca en cada sección: complementos del server, datapacks (sirven
+// también en Vanilla), packs de texturas y modpacks enteros.
+function facetsFor(meta, kind) {
+  if (kind === 'datapack') return [['categories:datapack'], [`versions:${meta.mcVersion}`]];
+  if (kind === 'resourcepack') return [['project_type:resourcepack'], [`versions:${meta.mcVersion}`]];
+  if (kind === 'modpack') return [['project_type:modpack'], ['categories:fabric', 'categories:forge', 'categories:neoforge']];
   const t = target(meta);
-  const facets = [
+  return [
     t.loaders.map((l) => `categories:${l}`),
     [`versions:${meta.mcVersion}`],
     [meta.type === 'paper' ? 'project_type:plugin' : 'project_type:mod'],
     ['server_side:required', 'server_side:optional'],
   ];
+}
+
+// Busca en Modrinth lo que sea compatible con la versión del server.
+async function search(meta, query, kind = 'addon') {
   const params = new URLSearchParams({
     query: String(query || '').slice(0, 100),
     limit: '20',
     index: query ? 'relevance' : 'downloads',
-    facets: JSON.stringify(facets),
+    facets: JSON.stringify(facetsFor(meta, kind)),
   });
   const data = await fetchJson(`${MODRINTH}/search?${params}`);
   return data.hits.map((h) => ({
@@ -77,7 +91,8 @@ async function search(meta, query) {
     downloads: h.downloads,
     // Los mods que también corren en el juego tienen que estar instalados en
     // el Minecraft de cada jugador.
-    clientRequired: meta.type !== 'paper' && h.client_side === 'required',
+    clientRequired: kind === 'addon' && meta.type !== 'paper' && h.client_side === 'required',
+    versions: h.versions || [],
   }));
 }
 
@@ -113,9 +128,125 @@ function addonFile(info) {
   return typeof info === 'string' ? info : info && info.file;
 }
 
+function addonTitle(project, info) {
+  return (info && typeof info === 'object' && info.title) || project;
+}
+
 function hasFile(serverDir, meta, filename) {
   const t = TARGETS[meta.type];
   return Boolean(t && filename && fs.existsSync(path.join(serverDir, t.dir, filename)));
 }
 
-module.exports = { installProject, hasFile, search, listInstalled, removeFile, addonFile, SKINS_PROJECT };
+// Para cada complemento instalado desde la app, dice si existe una versión para
+// otra versión de Minecraft. Sirve antes de cambiar la versión del server.
+async function checkCompat(meta, mcVersion) {
+  if (!supportsAddons(meta)) return [];
+  const entries = Object.entries(meta.addons || {});
+  return Promise.all(
+    entries.map(async ([project, info]) => {
+      const version = await latestVersion(project, meta, mcVersion).catch(() => null);
+      return { project, title: addonTitle(project, info), compatible: Boolean(version) };
+    }),
+  );
+}
+
+// Busca versiones nuevas de todo lo instalado desde la app y las instala,
+// sacando el archivo viejo. Devuelve qué se actualizó y qué no se pudo.
+async function updateAll(serverDir, meta, mcVersion = meta.mcVersion) {
+  const t = target(meta);
+  const addons = { ...(meta.addons || {}) };
+  const updated = [];
+  const current = [];
+  const missing = [];
+  for (const [project, info] of Object.entries(addons)) {
+    const oldFile = addonFile(info);
+    const version = await latestVersion(project, meta, mcVersion).catch(() => null);
+    if (!version) {
+      missing.push(addonTitle(project, info));
+      continue;
+    }
+    const file = primaryFile(version);
+    if (file.filename === oldFile && fs.existsSync(path.join(serverDir, t.dir, oldFile))) {
+      current.push(addonTitle(project, info));
+      continue;
+    }
+    await downloadFile(file.url, path.join(serverDir, t.dir, file.filename), { sha1: file.hashes.sha1 });
+    if (oldFile && oldFile !== file.filename) await fs.promises.rm(path.join(serverDir, t.dir, oldFile), { force: true });
+    addons[project] = { file: file.filename, title: addonTitle(project, info) };
+    updated.push(addonTitle(project, info));
+  }
+  return { addons, updated, current, missing };
+}
+
+// Datapacks: van dentro del mundo, en la carpeta datapacks. Funcionan en
+// cualquier tipo de server (también Vanilla).
+async function installDatapack(worldDir, meta, project) {
+  const version = await latestVersion(project, meta, meta.mcVersion, ['datapack']);
+  if (!version) throw new Error(`Ese datapack todavía no tiene versión para Minecraft ${meta.mcVersion}.`);
+  const file = primaryFile(version);
+  await downloadFile(file.url, path.join(worldDir, 'datapacks', file.filename), { sha1: file.hashes.sha1 });
+  return file.filename;
+}
+
+async function listDatapacks(worldDir) {
+  try {
+    const names = await fs.promises.readdir(path.join(worldDir, 'datapacks'));
+    return names.filter((n) => !n.startsWith('.')).sort((a, b) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
+}
+
+async function removeDatapack(worldDir, name) {
+  if (!/^[^/\\]+$/.test(name) || name.startsWith('.')) throw new Error('Datapack inválido.');
+  await fs.promises.rm(path.join(worldDir, 'datapacks', name), { recursive: true, force: true });
+}
+
+// Pack de texturas del server: el juego de cada jugador lo baja solo al entrar,
+// desde la dirección pública de Modrinth, y lo verifica con su hash.
+async function resourcePackInfo(meta, project) {
+  const version = await latestVersion(project, meta, meta.mcVersion, ['minecraft']);
+  if (!version) throw new Error(`Ese pack de texturas no tiene versión para Minecraft ${meta.mcVersion}.`);
+  const file = primaryFile(version);
+  return { url: file.url, sha1: file.hashes.sha1, filename: file.filename };
+}
+
+// Proyectos de Modrinth a los que pertenece cada archivo, por su hash.
+async function identifyFiles(sha1List) {
+  if (!sha1List.length) return {};
+  const res = await fetch(`${MODRINTH}/version_files`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json', 'User-Agent': require('./download').USER_AGENT },
+    body: JSON.stringify({ hashes: sha1List, algorithm: 'sha1' }),
+  });
+  if (!res.ok) throw new Error(`Modrinth respondió HTTP ${res.status}`);
+  return res.json();
+}
+
+async function projectsInfo(ids) {
+  if (!ids.length) return [];
+  return fetchJson(`${MODRINTH}/projects?ids=${encodeURIComponent(JSON.stringify(ids))}`);
+}
+
+module.exports = {
+  MODRINTH,
+  TARGETS,
+  installProject,
+  hasFile,
+  search,
+  listInstalled,
+  removeFile,
+  addonFile,
+  supportsAddons,
+  latestVersion,
+  primaryFile,
+  checkCompat,
+  updateAll,
+  installDatapack,
+  listDatapacks,
+  removeDatapack,
+  resourcePackInfo,
+  identifyFiles,
+  projectsInfo,
+  SKINS_PROJECT,
+};

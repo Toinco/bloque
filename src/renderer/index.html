@@ -4,7 +4,7 @@
     <meta charset="utf-8" />
     <meta
       http-equiv="Content-Security-Policy"
-      content="default-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self' data: https://cdn.modrinth.com"
+      content="default-src 'self'; style-src 'self'; script-src 'self'; font-src 'self'; img-src 'self' data: https://cdn.modrinth.com https://media.forgecdn.net; frame-src http://localhost:* http://127.0.0.1:*"
     />
     <title>Bloque</title>
     <link rel="stylesheet" href="styles.css" />
@@ -14,10 +14,18 @@
       <div class="brand">
         <img id="brand-icon" class="pixel brand-icon" alt="" />
         <span class="brand-name">Bloque</span>
+        <span class="spacer"></span>
+        <button id="open-app-settings" class="icon-btn" title="Ajustes de la app (⌘,)" aria-label="Ajustes de la app">⚙</button>
       </div>
 
       <div class="sidebar-label">Tus servers</div>
       <nav id="server-list" class="server-list" aria-label="Tus servers"></nav>
+
+      <div id="update-card" class="update-card" hidden>
+        <strong>Bloque <span id="update-version"></span></strong>
+        <span id="update-by" class="muted small"></span>
+        <button id="update-install" class="mc-btn mc-green block">Actualizar</button>
+      </div>
 
       <div class="sidebar-actions">
         <button id="new-server" class="mc-btn mc-green block">+ Nuevo server</button>
@@ -27,6 +35,8 @@
       <div class="sidebar-foot">
         <span id="tunnel-dot" class="dot"></span>
         <span id="tunnel-summary">Túnel sin conectar</span>
+        <span class="spacer"></span>
+        <button id="open-disk" class="icon-btn small" title="Espacio en disco" aria-label="Espacio en disco">◫</button>
       </div>
     </aside>
 
@@ -39,6 +49,7 @@
           <button id="empty-new" class="mc-btn mc-green big">Crear server</button>
           <button id="empty-join" class="btn">Unirme a uno compartido</button>
         </div>
+        <button id="empty-wizard" class="btn btn-ghost">Ver el paso a paso</button>
       </section>
 
       <section id="server" class="server" hidden>
@@ -53,7 +64,11 @@
             </div>
             <div class="hero-actions">
               <span id="status-pill" class="pill"></span>
-              <button id="power" class="mc-btn mc-green big"></button>
+              <div class="row">
+                <button id="diagnose" class="btn hero-btn" title="Revisa Java, puerto, túnel y memoria (⌘D)">Diagnosticar</button>
+                <button id="restart" class="btn hero-btn" title="Apagar y volver a prender (⌘⇧R)" hidden>Reiniciar</button>
+                <button id="power" class="mc-btn mc-green big"></button>
+              </div>
             </div>
           </div>
         </header>
@@ -74,8 +89,8 @@
             <span id="stat-ping" class="stat-value">—</span>
             <span id="stat-ping-sub" class="stat-sub"></span>
           </div>
-          <div class="stat">
-            <span class="stat-label" id="stat-world-label">Memoria</span>
+          <div class="stat clickable" id="stat-perf-card" title="Ver rendimiento">
+            <span class="stat-label" id="stat-world-label">Rendimiento</span>
             <span id="stat-world" class="stat-value">—</span>
             <span id="stat-world-sub" class="stat-sub"></span>
           </div>
@@ -111,6 +126,11 @@
               <code id="address-text" class="address-text"></code>
               <button id="copy-address" class="mc-btn mc-stone">Copiar</button>
             </div>
+            <div id="bedrock-row" class="bedrock-row" hidden>
+              <span class="address-label">Celular y consola (Bedrock)</span>
+              <code id="bedrock-text" class="bedrock-text"></code>
+              <button id="copy-bedrock" class="btn btn-ghost">Copiar</button>
+            </div>
             <p id="address-check" class="check"></p>
           </div>
           <p id="tunnel-error" class="error-text" hidden></p>
@@ -118,27 +138,61 @@
             <button id="retry-tunnel" class="btn">Reintentar</button>
             <button id="open-playit" class="btn btn-ghost">Abrir mi cuenta de playit</button>
           </div>
-          <p id="local-hint" class="muted small"></p>
+          <div class="row friends-row">
+            <button id="prepare-client" class="btn" title="Instala en tu Minecraft la misma versión y los mismos mods que el server">Preparar mi Minecraft</button>
+            <button id="invite" class="btn btn-ghost" hidden>Invitar con un código</button>
+            <span class="spacer"></span>
+            <p id="local-hint" class="muted small"></p>
+          </div>
         </div>
 
         <nav class="tabs" role="tablist">
           <button class="tab active" data-tab="console" role="tab"><span class="tab-ico" aria-hidden="true">▤</span>Consola</button>
+          <button class="tab" data-tab="chat" role="tab"><span class="tab-ico" aria-hidden="true">✉</span>Chat<span id="chat-unread" class="tab-badge" hidden></span></button>
           <button class="tab" data-tab="people" role="tab"><span class="tab-ico" aria-hidden="true">☺</span>Jugadores</button>
+          <button class="tab" data-tab="world" role="tab"><span class="tab-ico" aria-hidden="true">◈</span>Mundo</button>
           <button class="tab" data-tab="mods" role="tab"><span class="tab-ico" aria-hidden="true">✦</span><span id="tab-mods-label">Mods</span></button>
-          <button class="tab" data-tab="backups" role="tab"><span class="tab-ico" aria-hidden="true">⟲</span>Backups</button>
+          <button class="tab" data-tab="perf" role="tab"><span class="tab-ico" aria-hidden="true">∿</span>Rendimiento</button>
+          <button class="tab" data-tab="backups" role="tab"><span class="tab-ico" aria-hidden="true">⟲</span>Historial</button>
           <button class="tab" data-tab="settings" role="tab"><span class="tab-ico" aria-hidden="true">⚙</span>Ajustes</button>
         </nav>
 
+        <!-- Consola -->
         <div id="tab-console" class="tab-panel console-panel">
+          <div class="row console-tools">
+            <div id="console-filters" class="segmented" role="group" aria-label="Filtrar mensajes">
+              <button data-filter="all" class="active">Todo</button>
+              <button data-filter="chat">Chat</button>
+              <button data-filter="join">Entradas</button>
+              <button data-filter="warn">Avisos</button>
+              <button data-filter="err">Errores</button>
+            </div>
+            <span class="spacer"></span>
+            <input id="console-search" type="search" placeholder="Buscar en la consola (⌘F)" autocomplete="off" spellcheck="false" />
+          </div>
           <div id="console" class="console" aria-live="off"></div>
           <form id="command-form" class="command-form">
             <span class="prompt" aria-hidden="true">&gt;</span>
-            <input id="command-input" type="text" autocomplete="off" spellcheck="false" placeholder="Escribí un comando del server (por ejemplo: time set day)" />
+            <div class="command-wrap">
+              <input id="command-input" type="text" autocomplete="off" spellcheck="false" placeholder="Escribí un comando (Tab completa, ↑ repite el anterior)" />
+              <div id="command-suggest" class="suggest" hidden></div>
+            </div>
             <button class="mc-btn mc-stone" type="submit">Enviar</button>
           </form>
         </div>
 
-        <div id="tab-people" class="tab-panel panel" hidden>
+        <!-- Chat -->
+        <div id="tab-chat" class="tab-panel panel wide" hidden>
+          <p id="chat-note" class="note" hidden></p>
+          <div id="chat-log" class="chat-log"></div>
+          <form id="chat-form" class="command-form">
+            <input id="chat-input" type="text" maxlength="240" autocomplete="off" placeholder="Escribile a los que están jugando" />
+            <button class="mc-btn mc-green" type="submit">Mandar</button>
+          </form>
+        </div>
+
+        <!-- Jugadores -->
+        <div id="tab-people" class="tab-panel panel wide" hidden>
           <p id="people-lock" class="note" hidden></p>
           <label class="switch-row">
             <span class="switch"><input id="wl-toggle" type="checkbox" /><span class="knob"></span></span>
@@ -149,10 +203,14 @@
           </label>
 
           <form id="wl-form" class="row">
-            <input id="wl-name" type="text" maxlength="16" autocomplete="off" spellcheck="false" placeholder="Nombre en el juego (por ejemplo: toinco)" />
+            <input id="wl-name" type="text" maxlength="17" autocomplete="off" spellcheck="false" placeholder="Nombre en el juego (por ejemplo: toinco)" />
             <button class="mc-btn mc-green" type="submit">Agregar</button>
           </form>
           <div id="wl-list" class="list"></div>
+          <p class="muted small">
+            Roles: <strong>Admin</strong> usa todos los comandos · <strong>Constructor</strong> juega en creativo ·
+            <strong>Visitante</strong> mira y recorre sin romper nada.
+          </p>
 
           <label id="health-row" class="switch-row">
             <span class="switch"><input id="health-toggle" type="checkbox" /><span class="knob"></span></span>
@@ -173,20 +231,189 @@
               <span id="skins-status" class="muted small"></span>
             </div>
           </div>
+
+          <div id="bedrock-card" class="card skins-card">
+            <strong>Jugadores de celular y consola (Bedrock)</strong>
+            <p id="bedrock-text-info" class="muted small"></p>
+            <div class="row">
+              <button id="bedrock-install" class="mc-btn mc-green">Activar Bedrock</button>
+              <span id="bedrock-status" class="muted small"></span>
+            </div>
+          </div>
+
+          <div class="section-head">
+            <strong>Estadísticas</strong>
+            <button id="stats-refresh" class="btn btn-ghost">Actualizar</button>
+          </div>
+          <div id="stats-table" class="table-wrap"></div>
         </div>
 
+        <!-- Mundo -->
+        <div id="tab-world" class="tab-panel panel wide" hidden>
+          <p id="world-lock" class="note" hidden></p>
+          <div class="card world-card">
+            <div class="section-head">
+              <strong>Ajustes del mundo</strong>
+              <span id="world-saved" class="muted small"></span>
+            </div>
+            <div class="grid-2">
+              <label class="field">
+                <span class="field-label">Dificultad</span>
+                <select id="w-difficulty">
+                  <option value="peaceful">Pacífico (sin monstruos)</option>
+                  <option value="easy">Fácil</option>
+                  <option value="normal">Normal</option>
+                  <option value="hard">Difícil</option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">Modo de juego</span>
+                <select id="w-gamemode">
+                  <option value="survival">Supervivencia</option>
+                  <option value="creative">Creativo</option>
+                  <option value="adventure">Aventura</option>
+                  <option value="spectator">Espectador</option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">Máximo de jugadores</span>
+                <input id="w-max" type="number" min="1" max="500" />
+              </label>
+              <label class="field">
+                <span class="field-label">Semilla <span class="muted small">(solo para mundos nuevos)</span></span>
+                <input id="w-seed" type="text" maxlength="64" placeholder="Al azar" />
+              </label>
+              <div class="field">
+                <span class="field-label">Distancia de visión: <strong id="w-view-value"></strong> chunks</span>
+                <input id="w-view" type="range" min="2" max="32" />
+              </div>
+              <div class="field" id="w-sim-field">
+                <span class="field-label">Distancia de simulación: <strong id="w-sim-value"></strong> chunks</span>
+                <input id="w-sim" type="range" min="2" max="32" />
+              </div>
+            </div>
+            <div class="toggle-grid">
+              <label class="check-row"><input id="w-pvp" type="checkbox" /> PvP (se pueden pegar entre jugadores)</label>
+              <label class="check-row"><input id="w-hardcore" type="checkbox" /> Hardcore (una sola vida)</label>
+              <label class="check-row"><input id="w-flight" type="checkbox" /> Permitir volar (para mods)</label>
+              <label class="check-row"><input id="w-keepinv" type="checkbox" /> Mantener inventario al morir</label>
+              <label class="check-row"><input id="w-daycycle" type="checkbox" /> Pasa el tiempo (día y noche)</label>
+              <label class="check-row"><input id="w-weather" type="checkbox" /> Cambia el clima</label>
+              <label class="check-row"><input id="w-griefing" type="checkbox" /> Los creepers rompen bloques</label>
+              <label class="check-row"><input id="w-phantoms" type="checkbox" /> Aparecen phantoms si no dormís</label>
+            </div>
+            <div class="row">
+              <button id="world-save" class="mc-btn mc-green">Guardar ajustes</button>
+              <span id="world-restart-note" class="muted small"></span>
+            </div>
+          </div>
+
+          <div class="card panel">
+            <div class="section-head">
+              <strong>Mundos de este server</strong>
+              <button id="world-new-toggle" class="btn btn-ghost">+ Mundo nuevo</button>
+            </div>
+            <form id="world-new-form" class="grid-3" hidden>
+              <input id="world-new-name" type="text" maxlength="32" placeholder="Nombre (por ejemplo: pruebas)" />
+              <input id="world-new-seed" type="text" maxlength="64" placeholder="Semilla (opcional)" />
+              <select id="world-new-type">
+                <option value="normal">Normal</option>
+                <option value="flat">Plano</option>
+                <option value="large_biomes">Biomas grandes</option>
+                <option value="amplified">Amplificado</option>
+              </select>
+              <button class="mc-btn mc-green" type="submit">Crear</button>
+            </form>
+            <div id="world-list" class="list"></div>
+          </div>
+
+          <div class="card panel">
+            <strong>Traer un mundo tuyo</strong>
+            <p class="muted small">Un mundo que jugaste solo, desde tu Minecraft. Antes de reemplazar, Bloque hace un backup del mundo actual.</p>
+            <div id="saves-list" class="list saves"></div>
+            <div class="row">
+              <button id="import-folder" class="btn">Desde una carpeta…</button>
+              <button id="import-zip" class="btn">Desde un .zip…</button>
+              <label class="check-inline"><input id="import-as-new" type="checkbox" /> Agregarlo como un mundo más (sin reemplazar)</label>
+            </div>
+          </div>
+
+          <div class="card panel">
+            <strong>Llevarte el mundo para jugarlo solo</strong>
+            <div class="row">
+              <button id="export-saves" class="mc-btn mc-stone">Mandarlo a mi Minecraft</button>
+              <button id="export-zip" class="btn">Guardar como .zip…</button>
+            </div>
+          </div>
+
+          <div class="card panel">
+            <div class="section-head">
+              <strong>Pregenerar el mundo</strong>
+              <span id="pregen-status" class="muted small"></span>
+            </div>
+            <p class="muted small">Genera el terreno de antemano para que no haya tirones al explorar zonas nuevas. Mejor hacerlo cuando no hay nadie jugando.</p>
+            <div class="row">
+              <select id="pregen-radius" class="narrow">
+                <option value="1000">1.000 bloques alrededor del spawn</option>
+                <option value="2000" selected>2.000 bloques (recomendado)</option>
+                <option value="5000">5.000 bloques (tarda bastante)</option>
+                <option value="10000">10.000 bloques (horas)</option>
+              </select>
+              <button id="pregen-start" class="mc-btn mc-green">Pregenerar</button>
+              <button id="pregen-pause" class="btn" hidden>Pausar</button>
+              <button id="pregen-continue" class="btn" hidden>Seguir</button>
+            </div>
+            <div id="pregen-progress" class="progress" hidden><div id="pregen-bar" class="progress-bar"></div></div>
+          </div>
+
+          <div class="card panel">
+            <div class="section-head">
+              <strong>Mapa del mundo</strong>
+              <span id="map-status" class="muted small"></span>
+            </div>
+            <p id="map-text" class="muted small"></p>
+            <div class="row">
+              <button id="map-install" class="mc-btn mc-green">Activar el mapa</button>
+              <button id="map-open" class="mc-btn mc-stone" hidden>Abrir el mapa</button>
+            </div>
+          </div>
+
+          <div class="card panel">
+            <div class="section-head">
+              <strong>Versión de Minecraft</strong>
+              <span id="version-current" class="muted small"></span>
+            </div>
+            <div class="row">
+              <select id="version-select" class="narrow"></select>
+              <label class="check-inline"><input id="version-snapshots" type="checkbox" /> Snapshots</label>
+              <button id="version-check" class="btn">Revisar</button>
+            </div>
+            <div id="version-report" class="panel" hidden></div>
+          </div>
+        </div>
+
+        <!-- Mods / plugins / datapacks / texturas -->
         <div id="tab-mods" class="tab-panel panel wide" hidden>
+          <div id="mods-kinds" class="segmented" role="group">
+            <button data-kind="addon" class="active" id="kind-addon">Mods</button>
+            <button data-kind="datapack">Datapacks</button>
+            <button data-kind="resourcepack">Texturas</button>
+          </div>
           <p id="mods-vanilla" class="note" hidden>
-            Los servers Vanilla no aceptan mods ni plugins. Para usarlos, creá un server con Paper (plugins) o con Fabric,
-            Forge o NeoForge (mods).
+            Los servers Vanilla no aceptan mods ni plugins (sí datapacks y texturas). Para usarlos, creá un server con Paper
+            (plugins) o con Fabric, Forge o NeoForge (mods).
           </p>
           <div id="mods-body" class="panel">
             <div class="section-head">
               <strong id="mods-installed-title">Instalados</strong>
-              <button id="mods-folder" class="btn btn-ghost">Abrir carpeta</button>
+              <div class="row">
+                <button id="mods-update-all" class="btn">Actualizar todo</button>
+                <button id="mods-folder" class="btn btn-ghost">Abrir carpeta</button>
+              </div>
             </div>
             <div id="mods-installed" class="list"></div>
             <p id="mods-note" class="muted small"></p>
+            <label id="rp-required-row" class="check-inline" hidden><input id="rp-required" type="checkbox" /> Obligar a usarlo (si no, cada uno elige al entrar)</label>
 
             <form id="mods-search" class="row">
               <input id="mods-query" type="text" autocomplete="off" spellcheck="false" />
@@ -196,7 +423,33 @@
           </div>
         </div>
 
-        <div id="tab-backups" class="tab-panel panel" hidden>
+        <!-- Rendimiento -->
+        <div id="tab-perf" class="tab-panel panel wide" hidden>
+          <p id="perf-off" class="note" hidden>Prendé el server para ver cómo anda.</p>
+          <div class="perf-stats">
+            <div class="stat"><span class="stat-label">TPS</span><span id="perf-tps" class="stat-value">—</span><span id="perf-tps-sub" class="stat-sub">20 es perfecto</span></div>
+            <div class="stat"><span class="stat-label">Memoria</span><span id="perf-ram" class="stat-value">—</span><span id="perf-ram-sub" class="stat-sub"></span></div>
+            <div class="stat"><span class="stat-label">Procesador</span><span id="perf-cpu" class="stat-value">—</span><span id="perf-cpu-sub" class="stat-sub">de toda la compu</span></div>
+          </div>
+          <div class="chart-card card">
+            <div class="chart-legend">
+              <span class="legend tps">TPS</span>
+              <span class="legend ram">Memoria</span>
+              <span class="legend cpu">Procesador</span>
+              <span class="spacer"></span>
+              <span class="muted small">Últimos 10 minutos</span>
+            </div>
+            <svg id="perf-chart" class="chart" viewBox="0 0 600 180" preserveAspectRatio="none" role="img" aria-label="Gráfico de rendimiento"></svg>
+          </div>
+          <div class="row">
+            <button id="lag-find" class="mc-btn mc-green">Buscar qué causa el lag</button>
+            <button id="optimize" class="btn">Optimizar para esta compu</button>
+          </div>
+          <div id="lag-results" class="findings"></div>
+        </div>
+
+        <!-- Historial: backups, versiones compartidas y actividad -->
+        <div id="tab-backups" class="tab-panel panel wide" hidden>
           <label class="switch-row">
             <span class="switch"><input id="backup-auto" type="checkbox" /><span class="knob"></span></span>
             <span>
@@ -210,8 +463,23 @@
             <span id="backup-status" class="muted small"></span>
           </div>
           <div id="backup-list" class="list"></div>
+
+          <div id="versions-section" class="panel" hidden>
+            <div class="section-head">
+              <strong>Versiones en la carpeta compartida</strong>
+              <span class="muted small">Las últimas 15 veces que alguien guardó</span>
+            </div>
+            <div id="versions-list" class="list"></div>
+          </div>
+
+          <div class="section-head">
+            <strong>Actividad</strong>
+            <button id="activity-refresh" class="btn btn-ghost">Actualizar</button>
+          </div>
+          <div id="activity-list" class="list activity"></div>
         </div>
 
+        <!-- Ajustes -->
         <div id="tab-settings" class="tab-panel panel" hidden>
           <label class="field">
             <span class="field-label">Nombre</span>
@@ -240,6 +508,54 @@
             <span id="settings-saved" class="muted small"></span>
           </div>
 
+          <div class="card panel">
+            <strong>Automático</strong>
+            <label class="switch-row compact">
+              <span class="switch"><input id="auto-restart" type="checkbox" /><span class="knob"></span></span>
+              <span>
+                <strong>Volver a prenderlo si se cae</strong>
+                <span class="muted small block">Si se cierra con un error, Bloque lo prende de nuevo (hasta 3 veces seguidas).</span>
+              </span>
+            </label>
+            <div class="grid-2">
+              <label class="field">
+                <span class="field-label">Reiniciar cada</span>
+                <select id="auto-every">
+                  <option value="0">Nunca</option>
+                  <option value="3">3 horas</option>
+                  <option value="6">6 horas</option>
+                  <option value="12">12 horas</option>
+                  <option value="24">24 horas</option>
+                </select>
+              </label>
+              <label class="field">
+                <span class="field-label">Apagarlo si no hay nadie por</span>
+                <select id="auto-idle">
+                  <option value="0">Nunca</option>
+                  <option value="10">10 minutos</option>
+                  <option value="20">20 minutos</option>
+                  <option value="30">30 minutos</option>
+                  <option value="60">1 hora</option>
+                </select>
+              </label>
+            </div>
+            <p class="muted small">Antes de reiniciar avisa en el chat 5 minutos y 1 minuto antes. Apagarlo solo libera tu compu y, si es compartido, deja que lo prenda otro.</p>
+          </div>
+
+          <div class="card panel">
+            <strong>Discord</strong>
+            <p class="muted small">Si tienen un grupo de Discord, Bloque avisa ahí cuando se prende, se apaga o entra alguien. Pegá el webhook de un canal (Editar canal → Integraciones → Webhooks → Copiar URL).</p>
+            <div class="row">
+              <input id="discord-url" type="text" placeholder="https://discord.com/api/webhooks/…" spellcheck="false" />
+              <button id="discord-test" class="btn">Probar</button>
+            </div>
+          </div>
+
+          <div class="row">
+            <button id="save-automation" class="mc-btn mc-green">Guardar automático y Discord</button>
+            <span id="automation-saved" class="muted small"></span>
+          </div>
+
           <div class="card share-card">
             <div class="share-head">
               <span class="banner-icon" aria-hidden="true">⇄</span>
@@ -249,26 +565,24 @@
               <p class="muted small">
                 Compartí este server con tus amigos para que cualquiera lo pueda prender desde su compu, con el mismo mundo.
                 El server se guarda en una carpeta de Google Drive, Dropbox, OneDrive o iCloud Drive que compartís con ellos
-                desde esa app. Ellos instalan Bloque y tocan "Unirme a uno compartido".
+                desde esa app. Ellos instalan Bloque y se unen con un código.
               </p>
               <label class="switch-row compact">
                 <span class="switch"><input id="share-tunnel" type="checkbox" checked /><span class="knob"></span></span>
                 <span>
                   <strong>Compartir también el túnel</strong>
-                  <span id="share-tunnel-hint" class="muted small block">
-                    La dirección para entrar es siempre la misma, lo prenda quien lo prenda. Quienes tengan la carpeta pueden
-                    usar tu túnel de playit.
-                  </span>
+                  <span id="share-tunnel-hint" class="muted small block"></span>
                 </span>
               </label>
               <button id="share-server" class="mc-btn mc-green self-start">Compartir este server…</button>
             </div>
-            <div id="share-on" hidden>
+            <div id="share-on" class="panel" hidden>
               <p id="share-folder" class="muted small"></p>
               <p class="muted small">
-                Al prenderlo, la app trae la última versión del mundo. Al apagarlo, lo sube para que lo puedan prender los
-                demás. Borrarlo acá solo lo saca de esta compu: la carpeta compartida no se toca.
+                Al prenderlo, la app trae solo lo que cambió del mundo. Al apagarlo, sube solo lo que cambió. Borrarlo acá solo lo saca de esta
+                compu: la carpeta compartida no se toca.
               </p>
+              <button id="share-invite" class="btn self-start">Invitar con un código</button>
             </div>
           </div>
 
@@ -282,9 +596,15 @@
       </section>
     </main>
 
+    <!-- Crear server -->
     <div id="modal-create" class="modal" hidden>
       <form id="create-form" class="dialog">
         <h2 class="pixel-title">Nuevo server</h2>
+        <div id="create-modes" class="segmented" role="group">
+          <button type="button" data-mode="blank" class="active">De cero</button>
+          <button type="button" data-mode="template">Plantilla</button>
+          <button type="button" data-mode="modpack">Modpack</button>
+        </div>
 
         <div id="create-fields" class="panel">
           <label class="field">
@@ -292,12 +612,29 @@
             <input id="new-name" type="text" maxlength="40" placeholder="El server de los pibes" />
           </label>
 
-          <div class="field">
+          <div id="template-field" class="field" hidden>
+            <span class="field-label">Plantilla</span>
+            <div class="type-grid" id="template-grid"></div>
+          </div>
+
+          <div id="modpack-field" class="panel" hidden>
+            <div class="row">
+              <div id="modpack-sources" class="segmented small" role="group">
+                <button type="button" data-source="modrinth" class="active">Modrinth</button>
+                <button type="button" data-source="curseforge">CurseForge</button>
+              </div>
+              <input id="modpack-query" type="text" placeholder="Buscar modpacks (por ejemplo: better minecraft)" class="grow" />
+              <button id="modpack-search" type="button" class="mc-btn mc-stone">Buscar</button>
+            </div>
+            <div id="modpack-results" class="list modpack-results"></div>
+          </div>
+
+          <div id="type-field" class="field">
             <span class="field-label">Tipo</span>
             <div class="type-grid" id="type-grid"></div>
           </div>
 
-          <div class="field">
+          <div id="version-field" class="field">
             <span class="field-label">Versión de Minecraft</span>
             <div class="row">
               <select id="new-version"></select>
@@ -334,6 +671,152 @@
       </form>
     </div>
 
+    <!-- Unirse -->
+    <div id="modal-join" class="modal" hidden>
+      <form id="join-form" class="dialog dialog-narrow">
+        <h2 class="pixel-title">Unirme a un server</h2>
+        <p class="muted">
+          Primero aceptá la carpeta que te compartieron en Google Drive, Dropbox, OneDrive o iCloud, y esperá a que aparezca en tu
+          compu. Después escribí el código que te pasaron.
+        </p>
+        <input id="join-code" class="code-input" type="text" maxlength="11" placeholder="7F3A9-1C2B4" autocomplete="off" spellcheck="false" />
+        <p id="join-error" class="error-text" hidden></p>
+        <button id="join-folder" type="button" class="btn btn-ghost self-start">No tengo código: elegir la carpeta a mano…</button>
+        <div class="dialog-actions">
+          <button id="join-cancel" type="button" class="btn btn-ghost">Cancelar</button>
+          <button id="join-submit" type="submit" class="mc-btn mc-green">Buscar y unirme</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- Invitar -->
+    <div id="modal-invite" class="modal" hidden>
+      <div class="dialog dialog-narrow">
+        <h2 class="pixel-title">Invitar amigos</h2>
+        <p class="muted">Compartí la carpeta del server con tu amigo desde Google Drive (o la app que uses) y pasale este código:</p>
+        <div class="invite-code" id="invite-code"></div>
+        <p class="muted small">Tu amigo instala Bloque, toca "Unirme a uno compartido" y escribe el código.</p>
+        <textarea id="invite-text" class="invite-text" readonly rows="5"></textarea>
+        <div class="dialog-actions">
+          <button id="invite-close" class="btn btn-ghost">Cerrar</button>
+          <button id="invite-copy" class="mc-btn mc-green">Copiar mensaje</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Diagnóstico -->
+    <div id="modal-diagnose" class="modal" hidden>
+      <div class="dialog">
+        <h2 class="pixel-title">Diagnóstico</h2>
+        <div id="diagnose-results" class="findings"></div>
+        <div class="dialog-actions">
+          <button id="diagnose-again" class="btn">Revisar de nuevo</button>
+          <button id="diagnose-close" class="mc-btn mc-stone">Listo</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Espacio en disco -->
+    <div id="modal-disk" class="modal" hidden>
+      <div class="dialog">
+        <h2 class="pixel-title">Espacio en disco</h2>
+        <p id="disk-free" class="muted"></p>
+        <div id="disk-bars" class="disk-bars"></div>
+        <div id="disk-list" class="list"></div>
+        <div class="card panel">
+          <strong>Limpiar</strong>
+          <label class="check-row"><input id="clean-backups" type="checkbox" checked /> Backups automáticos viejos (quedan los 3 últimos de cada server)</label>
+          <label class="check-row"><input id="clean-logs" type="checkbox" checked /> Registros y reportes de errores</label>
+          <label class="check-row"><input id="clean-java" type="checkbox" checked /> Versiones de Java que ningún server usa</label>
+          <label class="check-row"><input id="clean-caches" type="checkbox" /> Cachés (se vuelven a armar solas)</label>
+          <div class="row">
+            <button id="disk-clean" class="mc-btn mc-red">Limpiar</button>
+            <span id="disk-cleaned" class="muted small"></span>
+          </div>
+        </div>
+        <div class="dialog-actions">
+          <button id="disk-close" class="mc-btn mc-stone">Listo</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Ajustes de la app -->
+    <div id="modal-app" class="modal" hidden>
+      <div class="dialog">
+        <h2 class="pixel-title">Ajustes de Bloque</h2>
+        <div class="field">
+          <span class="field-label">Tema</span>
+          <div id="theme-grid" class="theme-grid">
+            <button data-theme="overworld" class="theme-card overworld"><span class="theme-swatch"></span>Overworld</button>
+            <button data-theme="nether" class="theme-card nether"><span class="theme-swatch"></span>Nether</button>
+            <button data-theme="end" class="theme-card end"><span class="theme-swatch"></span>End</button>
+          </div>
+        </div>
+        <div class="toggle-grid">
+          <label class="check-row"><input id="app-sounds" type="checkbox" /> Sonidos al prender, apagar y cuando entra alguien</label>
+          <label class="check-row"><input id="app-notify-joins" type="checkbox" /> Avisarme cuando alguien entra</label>
+          <label class="check-row"><input id="app-notify-shared" type="checkbox" /> Avisarme cuando un amigo prende un server compartido</label>
+          <label class="check-row"><input id="app-tray" type="checkbox" /> Seguir en la barra de menú al cerrar la ventana</label>
+          <label class="check-row"><input id="app-share-updates" type="checkbox" /> Pasarle mi versión de Bloque a mis amigos</label>
+          <label class="check-row"><input id="app-auto-updates" type="checkbox" /> Instalar actualizaciones solo (con los servers apagados)</label>
+        </div>
+        <label class="field">
+          <span class="field-label">Clave de CurseForge <span class="muted small">(opcional, para buscar modpacks de ahí)</span></span>
+          <div class="row">
+            <input id="app-cf-key" type="text" spellcheck="false" placeholder="Pegá tu clave gratis de la API" class="grow" />
+            <button id="app-cf-link" class="btn btn-ghost">Conseguir una</button>
+          </div>
+        </label>
+        <div class="row">
+          <button id="app-disk" class="btn">Espacio en disco…</button>
+          <button id="app-wizard" class="btn">Ver el paso a paso</button>
+          <button id="app-shortcuts" class="btn">Atajos de teclado</button>
+        </div>
+        <p id="app-about" class="muted small"></p>
+        <div class="dialog-actions">
+          <button id="app-close" class="mc-btn mc-green">Listo</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Atajos -->
+    <div id="modal-shortcuts" class="modal" hidden>
+      <div class="dialog dialog-narrow">
+        <h2 class="pixel-title">Atajos de teclado</h2>
+        <dl id="shortcut-list" class="shortcut-list"></dl>
+        <div class="dialog-actions">
+          <button id="shortcuts-close" class="mc-btn mc-stone">Listo</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Asistente de primer uso -->
+    <div id="modal-wizard" class="modal" hidden>
+      <div class="dialog wizard">
+        <div class="wizard-steps" id="wizard-steps"></div>
+        <div id="wizard-body" class="panel"></div>
+        <div class="dialog-actions">
+          <button id="wizard-skip" class="btn btn-ghost">Saltear</button>
+          <span class="spacer"></span>
+          <button id="wizard-back" class="btn">Atrás</button>
+          <button id="wizard-next" class="mc-btn mc-green">Siguiente</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Mapa -->
+    <div id="modal-map" class="modal map-modal" hidden>
+      <div class="map-frame-wrap">
+        <div class="map-bar">
+          <strong class="pixel-title">Mapa</strong>
+          <span id="map-url" class="muted small"></span>
+          <span class="spacer"></span>
+          <button id="map-close" class="mc-btn mc-stone">Cerrar</button>
+        </div>
+        <iframe id="map-frame" title="Mapa del mundo"></iframe>
+      </div>
+    </div>
+
     <div id="modal-eula" class="modal" hidden>
       <div class="dialog dialog-narrow">
         <h2 class="pixel-title">Licencia de Minecraft</h2>
@@ -349,7 +832,7 @@
     <div id="modal-confirm" class="modal" hidden>
       <div class="dialog dialog-narrow">
         <h2 id="confirm-title" class="pixel-title"></h2>
-        <p id="confirm-text"></p>
+        <p id="confirm-text" class="pre-line"></p>
         <div class="dialog-actions">
           <button id="confirm-cancel" class="btn btn-ghost">Cancelar</button>
           <button id="confirm-ok" class="mc-btn mc-red"></button>
@@ -361,11 +844,15 @@
       <div class="dialog dialog-narrow busy-dialog">
         <img id="busy-icon" class="pixel progress-icon spin" alt="" />
         <p id="busy-text"></p>
+        <div id="busy-progress" class="progress" hidden><div id="busy-bar" class="progress-bar"></div></div>
       </div>
     </div>
 
     <div id="toast" class="toast" hidden></div>
     <script src="pixels.js"></script>
+    <script src="ui.js"></script>
     <script src="app.js"></script>
+    <script src="tabs.js"></script>
+    <script src="modals.js"></script>
   </body>
 </html>

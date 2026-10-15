@@ -1,33 +1,72 @@
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, ipcMain, shell, clipboard, dialog } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, clipboard, dialog, Notification, Tray, Menu, nativeImage } = require('electron');
 const { ServerStore } = require('./core/servers');
 const { ServerRunner } = require('./core/runner');
 const { Tunnel } = require('./core/tunnel');
-const { listVersions, SERVER_TYPES } = require('./core/versions');
+const { listVersions, SERVER_TYPES, compareMc } = require('./core/versions');
 const { pingServer } = require('./core/ping');
 const { Players } = require('./core/players');
-const { Backups } = require('./core/backups');
+const { Backups, worldFolders } = require('./core/backups');
 const { healthCommands, healthSupported } = require('./core/health');
 const { Shared } = require('./core/shared');
+const { Settings } = require('./core/settings');
+const { Activity } = require('./core/activity');
+const { Monitor } = require('./core/monitor');
+const { Worlds } = require('./core/world');
+const { Updater } = require('./core/updater');
+const { playerStats } = require('./core/stats');
+const { diagnose } = require('./core/diagnose');
+const disk = require('./core/disk');
+const tools = require('./core/tools');
+const modpacks = require('./core/modpacks');
+const { prepareClient } = require('./core/client');
+const { checkCompat, search: searchAddons, installDatapack, listDatapacks, removeDatapack, resourcePackInfo, updateAll, supportsAddons } = require('./core/addons');
+const { escapeProperty } = require('./core/servers');
+
+app.setName('Bloque');
+// Para probar sin tocar los servers de verdad: BLOQUE_DATA_DIR=/otra/carpeta npm start
+if (process.env.BLOQUE_DATA_DIR) app.setPath('userData', process.env.BLOQUE_DATA_DIR);
 
 const EXTERNAL_LINKS = {
   eula: 'https://aka.ms/MinecraftEULA',
   playit: 'https://playit.gg/account/tunnels',
+  curseforge: 'https://console.curseforge.com/',
+  launcher: 'https://www.minecraft.net/download',
 };
 
+const SHARED_POLL_MS = 20000;
+const UPDATE_CHECK_MS = 10 * 60 * 1000;
+const AUTOMATION_MS = 15000;
+const MAX_CHAT = 300;
+
 let win = null;
+let tray = null;
 let store = null;
 let runner = null;
 let tunnel = null;
 let players = null;
 let backups = null;
 let shared = null;
+let settings = null;
+let activity = null;
+let monitor = null;
+let worlds = null;
+let updater = null;
 // Trabajo que sigue al apagar el server (backup y, si es compartido, subirlo).
 // La app espera a que termine antes de cerrarse.
 let pendingWork = Promise.resolve();
 let checkRun = 0;
+let appQuitting = false;
+// Reinicio en curso (programado, o porque el server se cayó): el server se
+// apaga y se vuelve a prender sin soltar el túnel ni el server compartido.
+let restarting = null;
+const crashTimes = new Map();
+// Lo que se sabe del server que está prendido (automatizaciones, pregenerado).
+let session = null;
+const chats = new Map();
+let sharedStatuses = {};
 
 function send(channel, payload) {
   if (win && !win.isDestroyed()) win.webContents.send(channel, payload);
@@ -49,6 +88,37 @@ function ramInfo() {
   const recommendedMb = Math.min(maxMb, Math.max(2048, Math.floor(totalMb / 4 / 512) * 512));
   return { totalMb, maxMb, recommendedMb };
 }
+
+// ---------- Avisos ----------
+
+function notify(title, body, { onClick } = {}) {
+  if (!Notification.isSupported()) return;
+  const n = new Notification({ title, body, silent: false });
+  n.on('click', () => {
+    showWindow();
+    if (onClick) onClick();
+  });
+  n.show();
+}
+
+// Primer nombre de quien usa esta compu ("Thiago (MacBook)" -> "Thiago").
+async function myShortName() {
+  const me = await shared.me();
+  return me.name.replace(/\s*\(.*\)\s*$/, '') || me.name;
+}
+
+// Mensajes al canal de Discord del grupo, si cargaron un webhook.
+function discord(meta, content) {
+  const url = meta && meta.discordWebhook;
+  if (!url || !/^https:\/\/(discord|discordapp)\.com\/api\/webhooks\//.test(url)) return;
+  fetch(url, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ username: 'Bloque', content: String(content).slice(0, 1900) }),
+  }).catch(() => {});
+}
+
+// ---------- Túnel y comprobación pública ----------
 
 // Cuando el server y el túnel están arriba, consulta la dirección pública como
 // lo haría el juego de un amigo, para confirmar que se puede entrar desde afuera.
@@ -89,6 +159,14 @@ function maybeCheck() {
   }
 }
 
+function startTunnel(meta, sharedSecret) {
+  if (!sharedSecret && !tunnel.state().linked) return;
+  const progress = (received, total) => send('install:progress', { step: 'tunnel', received, total });
+  tunnel.start(meta.port, progress, { sharedSecret, bedrockPort: meta.bedrock ? tools.BEDROCK_PORT : null }).catch(() => {});
+}
+
+// ---------- Ciclo de vida del server ----------
+
 // Pone o saca los corazones de vida según el ajuste del server. El marcador
 // queda guardado en el mundo, así que solo hace falta mandarlo cuando cambia.
 async function applyHealth(meta) {
@@ -101,7 +179,52 @@ async function applyHealth(meta) {
 
 async function onServerReady(id) {
   const meta = await store.get(id).catch(() => null);
-  if (meta) await applyHealth(meta).catch(() => {});
+  if (!meta) return;
+  await applyHealth(meta).catch(() => {});
+  await worlds.applyGamerules(id).catch(() => {});
+  monitor.start(id).catch(() => {});
+  session = { id, readyAt: Date.now(), emptySince: Date.now(), warned: {}, pregen: session && session.id === id ? session.pregen : null };
+  // BlueMap pide aceptar la descarga de texturas la primera vez.
+  if (meta.bluemap && (await tools.bluemapAccept(meta, store.dir(id)).catch(() => false))) runner.sendCommand('bluemap reload', { echo: false });
+  const wasRestart = restarting && restarting.id === id;
+  if (!wasRestart) {
+    discord(meta, `🟢 **${meta.name}** está prendido.${tunnel.state().address ? ` Entrá con \`${tunnel.state().address}\`` : ''}`);
+  }
+  restarting = null;
+}
+
+async function shouldAutoRestart(id) {
+  const meta = await store.get(id).catch(() => null);
+  if (!meta || meta.autoRestart === false) return false;
+  // Si se cae tres veces en diez minutos, algo anda mal: no insiste más.
+  const recent = (crashTimes.get(id) || []).filter((t) => Date.now() - t < 10 * 60 * 1000);
+  recent.push(Date.now());
+  crashTimes.set(id, recent);
+  return recent.length <= 3;
+}
+
+// Apaga y vuelve a prender el server sin soltar el túnel ni el compartido.
+async function restartServer(id, reason) {
+  if (restarting || runner.state().serverId !== id || !runner.proc) return;
+  restarting = { id, reason };
+  await runner.stop();
+}
+
+async function resumeAfterRestart(id) {
+  const meta = await store.get(id).catch(() => null);
+  const reason = restarting ? restarting.reason : 'manual';
+  try {
+    await new Promise((resolve) => setTimeout(resolve, reason === 'crash' ? 5000 : 1500));
+    if (!restarting) return;
+    restarting.resumed = true;
+    await runner.start(id);
+    if (meta) activity.log(meta, reason === 'crash' ? 'auto-restart' : 'restart').catch(() => {});
+  } catch (err) {
+    restarting = null;
+    tunnel.stop();
+    afterStop(id);
+    notify('Bloque', `No se pudo volver a prender el server: ${err.message}`);
+  }
 }
 
 // Al apagar el server queda un backup del mundo, salvo que se haya desactivado.
@@ -124,7 +247,7 @@ function afterStop(id) {
       if (meta.shared) {
         send('shared:changed', { serverId: id, status: 'uploading' });
         try {
-          await shared.push(await store.get(id));
+          await shared.push(await store.get(id), (p) => send('shared:changed', { serverId: id, status: 'uploading', ...p }));
           send('shared:changed', { serverId: id, status: 'uploaded' });
         } catch (err) {
           send('shared:changed', { serverId: id, status: 'failed', error: err.message });
@@ -136,6 +259,161 @@ function afterStop(id) {
     .catch(() => {});
 }
 
+async function onRunnerState(state) {
+  send('runner:state', state);
+  updateTray();
+  const ended = state.status === 'stopped' || state.status === 'crashed';
+  if (state.status === 'running') onServerReady(state.serverId);
+  if (ended) {
+    monitor.stop();
+    const meta = await store.get(state.serverId).catch(() => null);
+    // Se cayó el server que se estaba volviendo a prender: cuenta como una caída
+    // más (y después de tres seguidas, ya no insiste).
+    if (restarting && restarting.resumed) restarting = null;
+    if (state.status === 'crashed' && !restarting && (await shouldAutoRestart(state.serverId))) {
+      restarting = { id: state.serverId, reason: 'crash' };
+      if (meta) {
+        activity.log(meta, 'crash').catch(() => {});
+        discord(meta, `⚠️ **${meta.name}** se cerró con un error. Lo vuelvo a prender…`);
+        notify('El server se cayó', `${meta.name} se cerró con un error. Bloque lo está volviendo a prender.`);
+      }
+    }
+    if (restarting && restarting.id === state.serverId) {
+      resumeAfterRestart(state.serverId);
+    } else {
+      session = null;
+      tunnel.stop();
+      afterStop(state.serverId);
+      if (meta) {
+        const crashed = state.status === 'crashed';
+        activity.log(meta, crashed ? 'crash' : 'stop').catch(() => {});
+        discord(meta, crashed ? `🔴 **${meta.name}** se cerró con un error.` : `⚫ **${meta.name}** se apagó.`);
+        if (crashed) notify('El server se cerró', `${meta.name} se cerró con un error. Mirá la consola o tocá "Diagnosticar".`);
+      }
+    }
+  }
+  maybeCheck();
+}
+
+// Reinicio programado, apagado por inactividad y heartbeat con jugadores.
+async function automationTick() {
+  const state = runner.state();
+  if (!session || state.status !== 'running' || state.serverId !== session.id || restarting) return;
+  const meta = await store.get(session.id).catch(() => null);
+  if (!meta) return;
+  const now = Date.now();
+
+  // Apagado automático si no hay nadie por X minutos.
+  if (state.players.length) session.emptySince = now;
+  const idle = Number(meta.idleStopMinutes) || 0;
+  if (idle > 0 && !state.players.length && now - session.emptySince >= idle * 60000) {
+    session.idleStopped = true;
+    activity.log(meta, 'idle-stop', { minutes: idle }).catch(() => {});
+    notify('Server apagado', `${meta.name} se apagó solo porque no había nadie hace ${idle} minutos.`);
+    runner.stop();
+    return;
+  }
+
+  // Reinicio programado cada X horas, con aviso en el chat.
+  const hours = Number(meta.restartEveryHours) || 0;
+  if (hours > 0) {
+    const due = session.readyAt + hours * 3600000;
+    const left = due - now;
+    const warn = (key, text) => {
+      if (session.warned[key]) return;
+      session.warned[key] = true;
+      sayToAll(meta, text);
+    };
+    if (left <= 5 * 60000 && left > 60000) warn('5', 'El server se reinicia en 5 minutos.');
+    if (left <= 60000 && left > 0) warn('1', 'El server se reinicia en 1 minuto. Guardá lo que estés haciendo.');
+    if (left <= 0) {
+      sayToAll(meta, 'Reiniciando…');
+      restartServer(meta.id, 'scheduled');
+    }
+  }
+}
+
+// Mensaje a todos los jugadores, en amarillo si la versión lo permite.
+function sayToAll(meta, text) {
+  if (!runner.proc) return;
+  const json = JSON.stringify({ text: `[Bloque] ${text}`, color: 'yellow' });
+  const modern = !meta.releaseTime || Date.parse(meta.releaseTime) >= Date.parse('2014-09-02');
+  runner.sendCommand(modern ? `tellraw @a ${json}` : `say ${text}`, { echo: false });
+}
+
+function pushChat(id, entry) {
+  const list = chats.get(id) || [];
+  list.push(entry);
+  if (list.length > MAX_CHAT) list.shift();
+  chats.set(id, list);
+  send('chat:message', { serverId: id, ...entry });
+}
+
+// ---------- Servers compartidos: quién lo prendió, quién entró ----------
+
+async function pollShared() {
+  const servers = await store.list().catch(() => []);
+  const sharedServers = servers.filter((s) => s.shared);
+  const next = {};
+  const folders = [];
+  for (const meta of sharedServers) {
+    const status = await shared.status(meta).catch(() => null);
+    if (!status) continue;
+    next[meta.id] = status;
+    if (status.available) folders.push(meta.shared.folder);
+    const before = sharedStatuses[meta.id];
+    if (!before || !settings.get().notifyShared) continue;
+    const otherNow = status.host && !status.hostIsMe ? status.host : null;
+    const otherBefore = before.host && !before.hostIsMe ? before.host : null;
+    if (otherNow && otherNow !== otherBefore) {
+      notify(`${otherNow.replace(/\s*\(.*\)$/, '')} prendió el server`, `${meta.name} está prendido. Podés entrar a jugar.`, { onClick: () => send('select:server', meta.id) });
+    } else if (!otherNow && otherBefore) {
+      notify('Server apagado', `${otherBefore.replace(/\s*\(.*\)$/, '')} apagó ${meta.name}.`);
+    }
+    if (otherNow && settings.get().notifyJoins) {
+      const was = new Set(before.players || []);
+      for (const name of status.players || []) {
+        if (!was.has(name)) notify(`${name} entró a ${meta.name}`, `Lo tiene prendido ${otherNow.replace(/\s*\(.*\)$/, '')}.`);
+      }
+    }
+  }
+  sharedStatuses = next;
+  send('shared:statuses', next);
+  updateTray();
+  return folders;
+}
+
+let lastUpdateCheck = 0;
+const published = new Set();
+async function sharedLoop() {
+  const folders = await pollShared().catch(() => []);
+  // Comparte esta versión de la app y busca versiones más nuevas de los demás.
+  for (const folder of folders) {
+    if (published.has(folder)) continue;
+    published.add(folder);
+    updater.publishSelf(folder).catch(() => {});
+  }
+  if (Date.now() - lastUpdateCheck > UPDATE_CHECK_MS) {
+    lastUpdateCheck = Date.now();
+    const before = updater.available && updater.available.version;
+    const found = await updater.check(folders).catch(() => null);
+    send('update:state', found);
+    if (found && found.version !== before) {
+      notify('Hay una versión nueva de Bloque', `La ${found.version} la compartió ${found.by}. Abrí Bloque para instalarla.`);
+      if (settings.get().autoInstallUpdates && !runner.proc) installUpdate().catch(() => {});
+    }
+  }
+}
+
+async function installUpdate() {
+  if (runner.proc) throw new Error('Apagá el server antes de actualizar Bloque.');
+  const info = await updater.install();
+  setTimeout(() => app.quit(), 500);
+  return info;
+}
+
+// ---------- Cambios en servers compartidos ----------
+
 // Los cambios a un server compartido apagado se hacen tomándolo un momento:
 // se trae lo último, se cambia y se sube.
 async function mutate(id, change) {
@@ -143,12 +421,6 @@ async function mutate(id, change) {
   const hostingHere = runner.state().serverId === id && runner.proc;
   if (!meta.shared || hostingHere) return change();
   return shared.withSession(id, change);
-}
-
-function startTunnel(meta, sharedSecret) {
-  if (!sharedSecret && !tunnel.state().linked) return;
-  const progress = (received, total) => send('install:progress', { step: 'tunnel', received, total });
-  tunnel.start(meta.port, progress, { sharedSecret }).catch(() => {});
 }
 
 async function pickFolder(title) {
@@ -166,53 +438,282 @@ function handle(channel, fn) {
   });
 }
 
+function isRunning(id) {
+  return runner.state().serverId === id && Boolean(runner.proc);
+}
+
+function requireStopped(id, what) {
+  if (isRunning(id)) throw new Error(`Apagá el server para ${what}.`);
+}
+
+// Dirección para entrar al server: la del túnel prendido, la del túnel compartido o la propia.
+async function addressFor(meta) {
+  const t = tunnel.state();
+  if (isRunning(meta.id) && t.address) return t.address;
+  if (meta.shared) {
+    const status = sharedStatuses[meta.id] || (await shared.status(meta).catch(() => null));
+    if (status && status.hasTunnel && status.address) return status.address;
+  }
+  return t.address || null;
+}
+
 function registerIpc() {
-  handle('app:info', () => ({
+  handle('app:info', async () => ({
     ram: ramInfo(),
     types: SERVER_TYPES,
     lanAddress: lanAddress(),
     platform: process.platform,
+    version: app.getVersion(),
+    machine: await shared.me(),
+    templates: Object.fromEntries(Object.entries(tools.TEMPLATES).map(([k, t]) => [k, { label: t.label, text: t.text, type: t.type }])),
   }));
+
+  handle('settings:get', () => settings.get());
+  handle('settings:set', async (patch) => {
+    const values = await settings.set(patch);
+    updateTray();
+    return values;
+  });
 
   handle('versions:list', (type) => listVersions(type));
 
   handle('servers:list', async () => (await store.list()).map((meta) => ({ ...meta, skins: store.hasSkins(meta) })));
-  handle('servers:create', (options) => store.create(options, (progress) => send('install:progress', progress)));
+  handle('servers:create', async (options) => {
+    const meta = await store.create(options, (progress) => send('install:progress', progress));
+    let warnings = [];
+    if (options.template) {
+      send('install:progress', { step: 'template' });
+      ({ warnings } = await tools.applyTemplate(store, meta.id, options.template));
+    }
+    activity.log(meta, 'create').catch(() => {});
+    return { ...(await store.get(meta.id)), warnings };
+  });
   handle('servers:update', (id, patch) => mutate(id, () => store.update(id, patch)));
   handle('servers:acceptEula', (id) => store.acceptEula(id));
   handle('servers:delete', async (id) => {
-    if (runner.state().serverId === id && runner.proc) throw new Error('Apagá el server antes de borrarlo.');
+    if (isRunning(id)) throw new Error('Apagá el server antes de borrarlo.');
     // Va a la papelera, así el mundo se puede recuperar si fue un error.
     await shell.trashItem(store.dir(id));
   });
   handle('servers:openFolder', async (id, sub) => {
-    const folders = { mods: 'mods', plugins: 'plugins' };
+    const folders = { mods: 'mods', plugins: 'plugins', config: 'config', logs: 'logs' };
     const dir = folders[sub] ? path.join(store.dir(id), folders[sub]) : store.dir(id);
     await fs.promises.mkdir(dir, { recursive: true });
     const error = await shell.openPath(dir);
     if (error) throw new Error(error);
   });
 
+  // Automatizaciones y avisos de cada server.
+  handle('servers:setAutomation', (id, patch) =>
+    mutate(id, async () => {
+      const allowed = {};
+      if (patch.autoRestart !== undefined) allowed.autoRestart = Boolean(patch.autoRestart);
+      if (patch.restartEveryHours !== undefined) allowed.restartEveryHours = Math.max(0, Math.min(48, Number(patch.restartEveryHours) || 0));
+      if (patch.idleStopMinutes !== undefined) allowed.idleStopMinutes = Math.max(0, Math.min(720, Number(patch.idleStopMinutes) || 0));
+      if (patch.discordWebhook !== undefined) {
+        const url = String(patch.discordWebhook || '').trim();
+        if (url && !/^https:\/\/(discord|discordapp)\.com\/api\/webhooks\//.test(url)) throw new Error('Ese no parece un webhook de Discord. Se copia desde Ajustes del canal → Integraciones → Webhooks.');
+        allowed.discordWebhook = url;
+      }
+      return store.setFlags(id, allowed);
+    }),
+  );
+  handle('servers:testDiscord', async (id) => {
+    const meta = await store.get(id);
+    if (!meta.discordWebhook) throw new Error('Primero pegá el webhook de Discord y guardalo.');
+    discord(meta, `👋 Bloque está conectado a este canal. Acá vas a ver cuando se prenda o se apague **${meta.name}** y quién entra.`);
+  });
+
   handle('servers:installSkins', (id) => mutate(id, () => store.installSkins(id)));
+
+  // Cambiar la versión de Minecraft.
+  handle('servers:checkVersion', async (id, mcVersion) => {
+    const meta = await store.get(id);
+    return {
+      downgrade: compareMc(meta.mcVersion, mcVersion) < 0,
+      addons: await checkCompat(meta, mcVersion),
+    };
+  });
+  handle('servers:changeVersion', async (id, mcVersion) => {
+    requireStopped(id, 'cambiar la versión');
+    return mutate(id, async () => {
+      const meta = await store.get(id);
+      if ((await worldFolders(store.dir(id)).catch(() => [])).length) {
+        send('install:progress', { step: 'backup' });
+        await backups.create(id, { label: 'antes-de-cambiar-version' });
+      }
+      const result = await store.changeVersion(id, mcVersion, (progress) => send('install:progress', progress));
+      activity.log(meta, 'version', { from: meta.mcVersion, to: mcVersion }).catch(() => {});
+      return result;
+    });
+  });
+  handle('servers:optimize', (id) => mutate(id, () => tools.optimize(store, id)));
+
+  // Mundo
+  handle('world:get', (id) => worlds.getSettings(id));
+  handle('world:set', (id, patch) => mutate(id, () => worlds.setSettings(id, patch)));
+  handle('worlds:list', (id) => worlds.list(id));
+  handle('worlds:create', (id, options) => mutate(id, () => worlds.create(id, options)));
+  handle('worlds:switch', (id, name) => mutate(id, () => worlds.switchTo(id, name)));
+  handle('worlds:delete', async (id, name) => {
+    requireStopped(id, 'borrar un mundo');
+    return mutate(id, async () => {
+      if (name === (await store.worldName(id))) throw new Error('No se puede borrar el mundo que está en uso. Cambiá a otro primero.');
+      for (const part of await worlds.parts(id, name)) await shell.trashItem(path.join(store.dir(id), part));
+      return worlds.list(id);
+    });
+  });
+  handle('world:saves', () => worlds.listSaves());
+  handle('world:import', async (id, { source, savePath, asNew, name }) => {
+    requireStopped(id, 'importar un mundo');
+    let from = savePath;
+    if (source === 'folder') from = await pickFolder('Elegí la carpeta del mundo (la que tiene el archivo level.dat)');
+    if (source === 'zip') {
+      const result = await dialog.showOpenDialog(win, { title: 'Elegí el .zip del mundo', properties: ['openFile'], filters: [{ name: 'Mundo comprimido', extensions: ['zip'] }] });
+      from = result.canceled ? null : result.filePaths[0];
+    }
+    if (!from) return null;
+    return mutate(id, async () => {
+      const meta = await store.get(id);
+      if (!asNew && (await worldFolders(store.dir(id)).catch(() => [])).length) {
+        send('install:progress', { step: 'backup' });
+        await backups.create(id, { label: 'antes-de-importar' });
+      }
+      const result = await worlds.import(id, from, { asNew, name });
+      await store.setFlags(id, { healthApplied: null });
+      activity.log(meta, 'import', { world: result.name }).catch(() => {});
+      return result;
+    });
+  });
+  handle('world:export', async (id, { toSaves }) => {
+    let zipPath = null;
+    if (!toSaves) {
+      const meta = await store.get(id);
+      const result = await dialog.showSaveDialog(win, { title: 'Guardar el mundo', defaultPath: `${meta.name}.zip`, filters: [{ name: 'Mundo comprimido', extensions: ['zip'] }] });
+      if (result.canceled) return null;
+      zipPath = result.filePath;
+    }
+    const pause = {
+      before: () => backups.pauseSaving(),
+      after: async () => runner.proc && runner.sendCommand('save-on', { echo: false }),
+    };
+    return worlds.export(id, { toSaves, zipPath }, pause);
+  });
+
+  // Pregenerar con Chunky
+  handle('pregen:start', async (id, radius) => {
+    const meta = await store.get(id);
+    if (!tools.chunkySupported(meta)) throw new Error('Pregenerar necesita un server Paper, Fabric, Forge o NeoForge (usa el mod Chunky).');
+    const { installed } = await mutate(id, () => tools.ensureAddon(store, id, 'chunky', 'Chunky'));
+    if (installed || !isRunning(id)) return { needsRestart: isRunning(id), installed, needsStart: !isRunning(id) };
+    for (const command of tools.pregenCommands(radius)) runner.sendCommand(command);
+    if (session) session.pregen = { status: 'running', percent: 0 };
+    send('pregen:state', { serverId: id, status: 'running', percent: 0 });
+    activity.log(meta, 'pregen', { radius }).catch(() => {});
+    return { started: true };
+  });
+  handle('pregen:pause', () => runner.sendCommand('chunky pause'));
+  handle('pregen:continue', () => runner.sendCommand('chunky continue'));
+  handle('pregen:state', () => (session && session.pregen) || null);
+
+  // Mapa con BlueMap
+  handle('map:info', async (id) => {
+    const meta = await store.get(id);
+    const supported = supportsAddons(meta);
+    const installed = Boolean(meta.bluemap);
+    const port = installed ? await tools.bluemapPort(meta, store.dir(id)) : 8100;
+    return { supported, installed, port, running: isRunning(id) && runner.state().status === 'running', lan: lanAddress() };
+  });
+  handle('map:install', (id) =>
+    mutate(id, async () => {
+      await tools.ensureAddon(store, id, 'bluemap', 'BlueMap');
+      return store.setFlags(id, { bluemap: true });
+    }),
+  );
+
+  // Bedrock
+  handle('bedrock:install', async (id) => {
+    const meta = await mutate(id, () => tools.installBedrock(store, id));
+    activity.log(meta, 'bedrock').catch(() => {});
+    return meta;
+  });
 
   handle('players:get', (id) => players.get(id));
   handle('players:add', (id, name) => mutate(id, () => players.add(id, name)));
   handle('players:remove', (id, name) => mutate(id, () => players.remove(id, name)));
   handle('players:setWhitelist', (id, on) => mutate(id, () => players.setWhitelist(id, on)));
   handle('players:setAdmin', (id, name, on) => mutate(id, () => players.setAdmin(id, name, on)));
+  handle('players:setRole', (id, name, role) => mutate(id, () => players.setRole(id, name, role)));
+  handle('players:stats', (id) => playerStats(store, id));
 
-  handle('addons:search', (id, query) => store.searchAddons(id, query));
+  handle('addons:search', (id, query, kind) => store.get(id).then((meta) => searchAddons(meta, query, kind)));
   handle('addons:list', (id) => store.listAddons(id));
   handle('addons:install', (id, project, title) => mutate(id, () => store.installAddon(id, project, title)));
   handle('addons:remove', (id, file) => mutate(id, () => store.removeAddon(id, file)));
+  handle('addons:updateAll', (id) =>
+    mutate(id, async () => {
+      const meta = await store.get(id);
+      const result = await updateAll(store.dir(id), meta);
+      await store.setFlags(id, { addons: result.addons });
+      return { updated: result.updated, current: result.current, missing: result.missing };
+    }),
+  );
+
+  handle('datapacks:list', async (id) => listDatapacks(await store.worldDir(id)));
+  handle('datapacks:install', (id, project) =>
+    mutate(id, async () => {
+      const file = await installDatapack(await store.worldDir(id), await store.get(id), project);
+      if (isRunning(id) && runner.state().status === 'running') runner.sendCommand('reload');
+      return file;
+    }),
+  );
+  handle('datapacks:remove', (id, name) =>
+    mutate(id, async () => {
+      await removeDatapack(await store.worldDir(id), name);
+      if (isRunning(id) && runner.state().status === 'running') runner.sendCommand('reload');
+    }),
+  );
+
+  handle('resourcepack:set', (id, pack, required) =>
+    mutate(id, async () => {
+      const meta = await store.get(id);
+      if (!pack) {
+        await store.setProps(id, { 'resource-pack': '', 'resource-pack-sha1': '', 'require-resource-pack': false });
+        return store.setFlags(id, { resourcePack: null });
+      }
+      const info = await resourcePackInfo(meta, pack.id);
+      await store.setProps(id, {
+        'resource-pack': escapeProperty(info.url),
+        'resource-pack-sha1': info.sha1,
+        'require-resource-pack': Boolean(required),
+      });
+      return store.setFlags(id, { resourcePack: { id: pack.id, title: pack.title, required: Boolean(required) } });
+    }),
+  );
+
+  handle('modpacks:search', (source, query) => (source === 'curseforge' ? modpacks.searchCurseforge(settings.get().curseforgeKey, query) : modpacks.searchModrinth(query)));
+  handle('modpacks:install', async (source, options) => {
+    const progress = (p) => send('install:progress', p);
+    const result =
+      source === 'curseforge'
+        ? await modpacks.installCurseforge(store, settings.get().curseforgeKey, options, progress)
+        : await modpacks.installModrinth(store, options, progress);
+    activity.log(result.meta, 'create', { modpack: options.title || null }).catch(() => {});
+    return result;
+  });
 
   handle('backups:list', (id) => backups.list(id));
-  handle('backups:create', (id) => backups.create(id));
+  handle('backups:create', async (id) => {
+    const result = await backups.create(id);
+    store.get(id).then((meta) => activity.log(meta, 'backup')).catch(() => {});
+    return result;
+  });
   handle('backups:restore', (id, file) =>
     mutate(id, async () => {
       await backups.restore(id, file);
       // El mundo restaurado puede tener o no los corazones: se vuelven a aplicar.
       await store.setFlags(id, { healthApplied: null });
+      store.get(id).then((meta) => activity.log(meta, 'restore', { file })).catch(() => {});
     }),
   );
   handle('backups:open', async (id) => {
@@ -236,30 +737,77 @@ function registerIpc() {
   });
 
   handle('server:state', () => ({ ...runner.state(), lines: runner.lines }));
-  handle('server:start', async (id) => {
-    let meta = await store.get(id);
-    if (!meta.shared) {
-      await runner.start(id);
-      startTunnel(meta);
-      return;
-    }
-    // Server compartido: se toma, se trae lo último y recién ahí se prende.
-    await shared.acquire(meta);
-    try {
-      send('shared:changed', { serverId: id, status: 'downloading' });
-      meta = await shared.pull(meta);
-      send('shared:changed', { serverId: id, status: 'ready' });
-      await runner.start(id);
-      shared.startHeartbeat(meta);
-    } catch (err) {
-      await shared.release(meta).catch(() => {});
-      send('shared:changed', { serverId: id, status: 'ready' });
-      throw err;
-    }
-    startTunnel(meta, await shared.tunnelSecret(meta));
+  handle('server:start', (id) => startServer(id));
+  handle('server:stop', () => stopServer());
+  handle('server:restart', () => {
+    const { serverId } = runner.state();
+    if (!serverId || !runner.proc) throw new Error('El server no está prendido.');
+    return restartServer(serverId, 'manual');
   });
-  handle('server:stop', () => runner.stop());
   handle('server:command', (text) => runner.sendCommand(text));
+
+  // Chat
+  handle('chat:list', (id) => chats.get(id) || []);
+  handle('chat:send', async (text) => {
+    const { serverId, status } = runner.state();
+    if (!serverId || status !== 'running') throw new Error('El server tiene que estar prendido para escribir en el chat.');
+    const clean = String(text || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 240);
+    if (!clean) return;
+    const meta = await store.get(serverId);
+    const name = await myShortName();
+    const modern = !meta.releaseTime || Date.parse(meta.releaseTime) >= Date.parse('2014-09-02');
+    if (modern) {
+      runner.sendCommand(`tellraw @a ${JSON.stringify([{ text: `<${name}> `, color: 'aqua' }, { text: clean, color: 'white' }])}`, { echo: false });
+    } else {
+      runner.sendCommand(`say <${name}> ${clean}`, { echo: false });
+    }
+    pushChat(serverId, { name, text: clean, at: new Date().toISOString(), fromApp: true });
+  });
+
+  // Rendimiento
+  handle('monitor:snapshot', () => monitor.snapshot());
+  handle('monitor:lag', () => monitor.diagnoseLag());
+
+  // Diagnóstico y espacio
+  handle('diagnose:run', (id) => diagnose({ store, runner, tunnel, shared, id }));
+  handle('diagnose:fix', async (id, fix) => {
+    if (!fix) return null;
+    if (fix.kind === 'ram') return mutate(id, () => store.update(id, { ramMb: fix.ramMb }));
+    if (fix.kind === 'props') return mutate(id, () => store.setProps(id, fix.props));
+    if (fix.kind === 'command') return runner.sendCommand(fix.command);
+    if (fix.kind === 'retry-tunnel') return retryTunnel();
+    if (fix.kind === 'reinstall-java') {
+      const dir = path.join(store.dataDir, 'java');
+      for (const name of await fs.promises.readdir(dir).catch(() => [])) {
+        if (name.startsWith(`${fix.major === 16 ? 17 : fix.major}-`)) await fs.promises.rm(path.join(dir, name), { recursive: true, force: true });
+      }
+      return require('./core/java').ensureJava(store.dataDir, fix.major, (received, total) => send('install:progress', { step: 'java', received, total }));
+    }
+    if (fix.kind === 'open-crash') {
+      const error = await shell.openPath(path.join(store.dir(id), 'crash-reports', path.basename(fix.file)));
+      if (error) throw new Error(error);
+    }
+    return null;
+  });
+  handle('disk:usage', () => disk.usage(store, backups));
+  handle('disk:clean', (what) => disk.clean(store, backups, what || {}));
+
+  // Historial
+  handle('activity:list', async (id) => activity.list(await store.get(id)));
+
+  // Amigos
+  handle('client:prepare', async (id) => {
+    const meta = await store.get(id);
+    const result = await prepareClient({
+      meta,
+      serverDir: store.dir(id),
+      dataDir: store.dataDir,
+      address: await addressFor(meta),
+      onProgress: (p) => send('install:progress', p),
+    });
+    activity.log(meta, 'client').catch(() => {});
+    return result;
+  });
 
   handle('tunnel:state', () => tunnel.state());
   handle('tunnel:link', async () => {
@@ -269,28 +817,43 @@ function registerIpc() {
   });
   handle('tunnel:cancelLink', () => tunnel.cancelLink());
   handle('tunnel:unlink', () => tunnel.unlink());
-  handle('tunnel:retry', async () => {
-    const { serverId } = runner.state();
-    if (!serverId || !runner.proc) throw new Error('Prendé el server para conectar el túnel.');
-    const meta = await store.get(serverId);
-    const sharedSecret = meta.shared ? await shared.tunnelSecret(meta) : null;
-    await tunnel.stop();
-    await tunnel.start(meta.port, undefined, { sharedSecret });
-  });
+  handle('tunnel:retry', () => retryTunnel());
 
   handle('shared:status', async (id) => shared.status(await store.get(id)));
+  handle('shared:statuses', () => sharedStatuses);
   handle('shared:share', async (id, { includeTunnel } = {}) => {
-    if (runner.state().serverId === id && runner.proc) throw new Error('Apagá el server antes de compartirlo.');
+    requireStopped(id, 'compartirlo');
     const folder = await pickFolder('Elegí una carpeta vacía dentro de Google Drive, Dropbox, OneDrive o iCloud Drive');
     if (!folder) return null;
     const own = includeTunnel ? await tunnel.secret() : null;
-    return shared.share(id, folder, { tunnelSecret: own, address: own ? tunnel.state().address : null });
+    const meta = await shared.share(id, folder, { tunnelSecret: own, address: own ? tunnel.state().address : null });
+    activity.log(meta, 'share').catch(() => {});
+    pollShared().catch(() => {});
+    return meta;
   });
   handle('shared:join', async () => {
     const folder = await pickFolder('Elegí la carpeta del server que te compartieron');
     if (!folder) return null;
-    return shared.join(folder);
+    const meta = await shared.join(folder);
+    activity.log(meta, 'join-shared').catch(() => {});
+    pollShared().catch(() => {});
+    return meta;
   });
+  handle('shared:joinByCode', async (code) => {
+    const meta = await shared.joinByCode(code);
+    activity.log(meta, 'join-shared').catch(() => {});
+    pollShared().catch(() => {});
+    return meta;
+  });
+  handle('shared:versions', async (id) => shared.versions(await store.get(id)));
+  handle('shared:restoreVersion', async (id, name) => {
+    requireStopped(id, 'volver a otra versión');
+    await shared.restoreVersion(id, name);
+    activity.log(await store.get(id), 'shared-restore', { version: name }).catch(() => {});
+  });
+
+  handle('update:state', () => updater.available);
+  handle('update:install', () => installUpdate());
 
   handle('open:external', async (key) => {
     const state = tunnel.state();
@@ -301,15 +864,67 @@ function registerIpc() {
   handle('clipboard:copy', (text) => clipboard.writeText(String(text)));
 }
 
+async function retryTunnel() {
+  const { serverId } = runner.state();
+  if (!serverId || !runner.proc) throw new Error('Prendé el server para conectar el túnel.');
+  const meta = await store.get(serverId);
+  const sharedSecret = meta.shared ? await shared.tunnelSecret(meta) : null;
+  await tunnel.stop();
+  await tunnel.start(meta.port, undefined, { sharedSecret, bedrockPort: meta.bedrock ? tools.BEDROCK_PORT : null });
+}
+
+async function startServer(id) {
+  let meta = await store.get(id);
+  restarting = null;
+  if (!meta.shared) {
+    await runner.start(id);
+    startTunnel(meta);
+  } else {
+    // Server compartido: se toma, se trae lo último y recién ahí se prende.
+    await shared.acquire(meta);
+    try {
+      send('shared:changed', { serverId: id, status: 'downloading' });
+      meta = await shared.pull(meta, (p) => send('shared:changed', { serverId: id, status: 'downloading', ...p }));
+      send('shared:changed', { serverId: id, status: 'ready' });
+      await runner.start(id);
+      shared.startHeartbeat(meta, () => ({ players: runner.state().players }));
+    } catch (err) {
+      await shared.release(meta).catch(() => {});
+      send('shared:changed', { serverId: id, status: 'ready' });
+      throw err;
+    }
+    startTunnel(meta, await shared.tunnelSecret(meta));
+  }
+  chats.set(id, []);
+  activity.log(meta, 'start').catch(() => {});
+}
+
+function stopServer() {
+  restarting = null;
+  return runner.stop();
+}
+
+// ---------- Ventana, bandeja y menú ----------
+
+function showWindow() {
+  if (!win) createWindow();
+  else {
+    if (win.isMinimized()) win.restore();
+    win.show();
+    win.focus();
+  }
+}
+
 function createWindow() {
   win = new BrowserWindow({
-    width: 1120,
-    height: 740,
-    minWidth: 860,
-    minHeight: 560,
+    width: 1180,
+    height: 780,
+    minWidth: 900,
+    minHeight: 580,
     backgroundColor: '#14171c',
     titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
     autoHideMenuBar: true,
+    icon: path.join(__dirname, 'assets', 'icon.png'),
     webPreferences: {
       preload: path.join(__dirname, 'preload.js'),
       contextIsolation: true,
@@ -319,41 +934,225 @@ function createWindow() {
   });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   // La ventana solo muestra la interfaz de la app: cualquier enlace o intento
-  // de navegar a otro lado se bloquea.
+  // de navegar a otro lado se bloquea. (El mapa va en un iframe y navega solo adentro.)
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   win.webContents.on('will-navigate', (event) => event.preventDefault());
+  // Al cerrar la ventana, la app sigue en la barra de menú (si está activado).
+  win.on('close', (event) => {
+    if (appQuitting || !settings.get().keepInTray) return;
+    event.preventDefault();
+    win.hide();
+    if (!settings.get().trayHintShown) {
+      settings.set({ trayHintShown: true }).catch(() => {});
+      notify('Bloque sigue abierto', `Lo encontrás en ${process.platform === 'darwin' ? 'la barra de menú, arriba a la derecha' : 'la bandeja, abajo a la derecha'}. Desde ahí lo podés prender, apagar o cerrar.`);
+    }
+  });
   win.on('closed', () => {
     win = null;
   });
+
+  if (process.env.BLOQUE_SCREENSHOT) {
+    // Solo para pruebas: guarda una captura de la ventana y cierra.
+    win.webContents.once('did-finish-load', () => {
+      setTimeout(async () => {
+        if (process.env.BLOQUE_SCREENSHOT_JS) {
+          await win.webContents.executeJavaScript(process.env.BLOQUE_SCREENSHOT_JS).catch(() => {});
+          await new Promise((resolve) => setTimeout(resolve, 1500));
+        }
+        const image = await win.webContents.capturePage();
+        await fs.promises.writeFile(process.env.BLOQUE_SCREENSHOT, image.toPNG());
+        appQuitting = true;
+        app.quit();
+      }, Number(process.env.BLOQUE_SCREENSHOT_DELAY || 2500));
+    });
+  }
+}
+
+function trayImage() {
+  const assets = path.join(__dirname, 'assets');
+  const image = nativeImage.createFromPath(path.join(assets, process.platform === 'darwin' ? 'trayTemplate.png' : 'tray.png'));
+  if (process.platform === 'darwin') image.setTemplateImage(true);
+  return image;
+}
+
+async function updateTray() {
+  if (!tray || tray.isDestroyed()) return;
+  const servers = await store.list().catch(() => []);
+  const state = runner.state();
+  const items = [];
+  const running = servers.find((s) => s.id === state.serverId && runner.proc);
+  if (running) {
+    const label = { starting: 'Prendiendo…', running: 'Prendido', stopping: 'Apagando…' }[state.status] || state.status;
+    items.push({ label: `${running.name}: ${label}`, enabled: false });
+    if (state.status === 'running') items.push({ label: `Jugando: ${state.players.length ? state.players.join(', ') : 'nadie'}`, enabled: false });
+    const address = tunnel.state().address;
+    if (address) items.push({ label: `Copiar dirección (${address})`, click: () => clipboard.writeText(address) });
+    items.push({ label: 'Apagar', click: () => stopServer().catch(() => {}), enabled: state.status !== 'stopping' });
+    items.push({ label: 'Reiniciar', click: () => restartServer(running.id, 'manual').catch(() => {}), enabled: state.status === 'running' });
+    items.push({ type: 'separator' });
+  }
+  const others = servers.filter((s) => !running || s.id !== running.id);
+  if (others.length) {
+    items.push({ label: running ? 'Otros servers' : 'Prender', enabled: false });
+    for (const s of others) {
+      const status = sharedStatuses[s.id];
+      const elsewhere = status && status.host && !status.hostIsMe;
+      items.push({
+        label: elsewhere ? `${s.name} (lo prendió ${status.host.replace(/\s*\(.*\)$/, '')})` : s.name,
+        enabled: !running && !elsewhere && s.eulaAccepted,
+        click: () => startServer(s.id).catch((err) => notify('No se pudo prender', err.message)),
+      });
+    }
+    items.push({ type: 'separator' });
+  }
+  items.push({ label: 'Abrir Bloque', click: showWindow });
+  items.push({
+    label: 'Salir',
+    click: () => {
+      appQuitting = true;
+      app.quit();
+    },
+  });
+  tray.setContextMenu(Menu.buildFromTemplate(items));
+  tray.setToolTip(running ? `Bloque: ${running.name} ${state.status === 'running' ? 'prendido' : '…'}` : 'Bloque');
+  if (process.platform === 'darwin') tray.setTitle(running && state.status === 'running' ? ` ${state.players.length}` : '');
+}
+
+function createTray() {
+  tray = new Tray(trayImage());
+  tray.on('click', () => {
+    if (process.platform === 'win32') showWindow();
+  });
+  updateTray();
+}
+
+// Menú de la app con atajos de teclado. Cada atajo se lo pasa a la ventana.
+function buildMenu() {
+  const shortcut = (name) => () => {
+    showWindow();
+    send('shortcut', name);
+  };
+  const template = [
+    ...(process.platform === 'darwin'
+      ? [
+          {
+            label: 'Bloque',
+            submenu: [
+              { role: 'about', label: 'Acerca de Bloque' },
+              { type: 'separator' },
+              { label: 'Ajustes de la app…', accelerator: 'CmdOrCtrl+,', click: shortcut('app-settings') },
+              { type: 'separator' },
+              { role: 'hide', label: 'Ocultar Bloque' },
+              { role: 'hideOthers', label: 'Ocultar otros' },
+              { type: 'separator' },
+              { role: 'quit', label: 'Salir de Bloque' },
+            ],
+          },
+        ]
+      : []),
+    {
+      label: 'Server',
+      submenu: [
+        { label: 'Nuevo server…', accelerator: 'CmdOrCtrl+N', click: shortcut('new') },
+        { label: 'Prender / apagar', accelerator: 'CmdOrCtrl+Shift+P', click: shortcut('power') },
+        { label: 'Reiniciar', accelerator: 'CmdOrCtrl+Shift+R', click: shortcut('restart') },
+        { type: 'separator' },
+        { label: 'Copiar dirección', accelerator: 'CmdOrCtrl+Shift+C', click: shortcut('copy') },
+        { label: 'Escribir un comando', accelerator: 'CmdOrCtrl+K', click: shortcut('command') },
+        { label: 'Buscar en la consola', accelerator: 'CmdOrCtrl+F', click: shortcut('find') },
+        { label: 'Diagnosticar', accelerator: 'CmdOrCtrl+D', click: shortcut('diagnose') },
+        { type: 'separator' },
+        { label: 'Servers anterior', accelerator: 'CmdOrCtrl+Up', click: shortcut('prev-server') },
+        { label: 'Server siguiente', accelerator: 'CmdOrCtrl+Down', click: shortcut('next-server') },
+        ...(process.platform !== 'darwin' ? [{ type: 'separator' }, { label: 'Ajustes de la app…', accelerator: 'Ctrl+,', click: shortcut('app-settings') }] : []),
+      ],
+    },
+    { label: 'Edición', submenu: [{ role: 'undo', label: 'Deshacer' }, { role: 'redo', label: 'Rehacer' }, { type: 'separator' }, { role: 'cut', label: 'Cortar' }, { role: 'copy', label: 'Copiar' }, { role: 'paste', label: 'Pegar' }, { role: 'selectAll', label: 'Seleccionar todo' }] },
+    {
+      label: 'Ver',
+      submenu: [
+        ...['Consola', 'Chat', 'Jugadores', 'Mundo', 'Mods', 'Rendimiento', 'Backups', 'Ajustes'].map((label, i) => ({
+          label,
+          accelerator: `CmdOrCtrl+${i + 1}`,
+          click: shortcut(`tab-${i + 1}`),
+        })),
+        { type: 'separator' },
+        { label: 'Atajos de teclado', accelerator: 'CmdOrCtrl+/', click: shortcut('help') },
+        { role: 'togglefullscreen', label: 'Pantalla completa' },
+        ...(app.isPackaged ? [] : [{ role: 'toggleDevTools', label: 'Herramientas de desarrollo' }, { role: 'reload', label: 'Recargar' }]),
+      ],
+    },
+    { label: 'Ventana', submenu: [{ role: 'minimize', label: 'Minimizar' }, { role: 'close', label: 'Cerrar ventana' }] },
+  ];
+  Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
 app.whenReady().then(async () => {
   const dataDir = app.getPath('userData');
   const binDir = app.isPackaged ? path.join(process.resourcesPath, 'bin') : path.join(__dirname, '..', '..', 'bin');
+  if (process.platform === 'darwin' && !app.isPackaged) app.dock.setIcon(path.join(__dirname, 'assets', 'icon.png'));
   store = new ServerStore(dataDir);
   runner = new ServerRunner(store);
   tunnel = new Tunnel({ dataDir, binDir });
   players = new Players(store, runner);
   backups = new Backups(store, runner);
   shared = new Shared(store, dataDir);
+  settings = new Settings(dataDir);
+  activity = new Activity(dataDir, () => shared.me());
+  monitor = new Monitor(runner, store);
+  worlds = new Worlds(store, runner);
+  updater = new Updater({ app, dataDir, settings, machine: () => shared.me() });
+  await settings.load();
   await tunnel.init();
 
-  runner.on('line', (line) => send('runner:line', line));
-  runner.on('state', (state) => {
-    send('runner:state', state);
-    if (state.status === 'stopped' || state.status === 'crashed') tunnel.stop();
-    if (state.status === 'running') onServerReady(state.serverId);
-    if (state.status === 'stopped' || state.status === 'crashed') afterStop(state.serverId);
-    maybeCheck();
+  runner.on('line', (line) => {
+    send('runner:line', line);
+    const progress = tools.parseChunky(line.text);
+    if (progress && session) {
+      session.pregen = { ...(session.pregen || {}), ...progress };
+      send('pregen:state', { serverId: session.id, ...session.pregen });
+      if (progress.status === 'done') store.get(session.id).then((meta) => notify('Mundo pregenerado', `Terminó de generar el mundo de ${meta.name}.`)).catch(() => {});
+    }
   });
+  runner.on('state', (state) => onRunnerState(state).catch(() => {}));
+  runner.on('join', async (name) => {
+    const { serverId } = runner.state();
+    const meta = await store.get(serverId).catch(() => null);
+    if (!meta) return;
+    players.onJoin(serverId, name).catch(() => {});
+    pushChat(serverId, { system: 'join', name, at: new Date().toISOString() });
+    activity.log(meta, 'player-join', { player: name }).catch(() => {});
+    discord(meta, `➕ **${name}** entró a ${meta.name}.`);
+    if (settings.get().notifyJoins && (!win || !win.isFocused())) notify(`${name} entró al server`, meta.name);
+    send('sound', 'join');
+    if (meta.shared) shared.beatNow(serverId);
+  });
+  runner.on('leave', async (name) => {
+    const { serverId } = runner.state();
+    const meta = await store.get(serverId).catch(() => null);
+    if (!meta) return;
+    pushChat(serverId, { system: 'leave', name, at: new Date().toISOString() });
+    activity.log(meta, 'player-leave', { player: name }).catch(() => {});
+    discord(meta, `➖ **${name}** salió de ${meta.name}.`);
+    if (meta.shared) shared.beatNow(serverId);
+  });
+  runner.on('chat', (message) => {
+    const { serverId } = runner.state();
+    if (serverId) pushChat(serverId, message);
+  });
+  monitor.on('sample', (sample) => send('monitor:sample', sample));
+
   tunnel.on('state', async (state) => {
     send('tunnel:state', state);
     maybeCheck();
+    updateTray();
     // Guarda la dirección del túnel compartido para mostrarla aunque esté apagado.
     const { serverId } = runner.state();
     if (state.status === 'online' && state.address && serverId && runner.proc) {
       const meta = await store.get(serverId).catch(() => null);
-      if (meta && meta.shared) shared.setAddress(meta, state.address).catch(() => {});
+      if (meta && meta.shared) {
+        shared.setAddress(meta, state.address, state.bedrockAddress ? `${state.bedrockAddress}:${state.bedrockPort}` : undefined).catch(() => {});
+      }
     }
   });
   // Si el túnel se vincula con el server ya prendido, se conecta en el momento.
@@ -367,23 +1166,31 @@ app.whenReady().then(async () => {
       if (!meta.shared || !(await shared.tunnelSecret(meta))) startTunnel(meta);
     }
   });
+  settings.on('change', (values) => send('settings:changed', values));
 
   registerIpc();
+  buildMenu();
   createWindow();
-  app.on('activate', () => {
-    if (!win) createWindow();
-  });
+  createTray();
+  setInterval(() => automationTick().catch(() => {}), AUTOMATION_MS);
+  sharedLoop().catch(() => {});
+  setInterval(() => sharedLoop().catch(() => {}), SHARED_POLL_MS);
+  app.on('activate', showWindow);
 });
 
 // Antes de salir, deja que el server guarde el mundo y se cierre bien.
 let quitting = false;
 app.on('before-quit', (event) => {
+  appQuitting = true;
   if (quitting || !runner || (!runner.proc && !tunnel.proc && !backups.busy.size)) return;
   event.preventDefault();
   quitting = true;
+  restarting = null;
   Promise.allSettled([runner.stop(), tunnel.stop()])
     .then(() => pendingWork)
     .then(() => app.quit());
 });
 
-app.on('window-all-closed', () => app.quit());
+app.on('window-all-closed', () => {
+  if (!settings || !settings.get().keepInTray || appQuitting) app.quit();
+});

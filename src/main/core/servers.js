@@ -6,7 +6,17 @@ const { promisify } = require('util');
 const { downloadFile } = require('./download');
 const { resolveServerJar, SERVER_TYPES } = require('./versions');
 const { ensureJava } = require('./java');
-const { installProject, hasFile, search, listInstalled, removeFile, addonFile, SKINS_PROJECT } = require('./addons');
+const {
+  installProject,
+  hasFile,
+  search,
+  listInstalled,
+  removeFile,
+  addonFile,
+  updateAll,
+  TARGETS,
+  SKINS_PROJECT,
+} = require('./addons');
 
 const execFileAsync = promisify(execFile);
 
@@ -19,7 +29,7 @@ const MIN_RAM_MB = 1024;
 // Busca cómo arrancar un server de Forge o NeoForge después de instalarlo.
 // Desde Minecraft 1.17 se arrancan con un archivo de argumentos (distinto en
 // Windows y en Mac/Linux); antes, con un .jar propio.
-async function detectLaunch(dir) {
+async function detectLaunch(dir, preferVersion) {
   for (const base of ['libraries/net/neoforged/neoforge', 'libraries/net/minecraftforge/forge']) {
     let versions = [];
     try {
@@ -27,6 +37,9 @@ async function detectLaunch(dir) {
     } catch {
       continue;
     }
+    // Después de cambiar de versión puede haber más de una instalada: primero
+    // la que se acaba de instalar.
+    if (preferVersion) versions.sort((a, b) => Number(b.includes(preferVersion)) - Number(a.includes(preferVersion)));
     for (const version of versions) {
       const folder = `${base}/${version}`;
       if (fs.existsSync(path.join(dir, folder, 'unix_args.txt'))) {
@@ -37,12 +50,13 @@ async function detectLaunch(dir) {
   const jars = (await fs.promises.readdir(dir)).filter(
     (f) => /^forge-.*\.jar$/i.test(f) && !/installer/i.test(f),
   );
-  const jar = jars.find((f) => /universal/i.test(f)) || jars[0];
+  if (preferVersion) jars.sort((a, b) => Number(b.includes(preferVersion)) - Number(a.includes(preferVersion)));
+  const jar = jars.find((f) => /universal/i.test(f) && (!preferVersion || f.includes(preferVersion))) || jars[0];
   if (jar) return { jar };
   return null;
 }
 
-async function runInstaller(java, dir, args) {
+async function runInstaller(java, dir, args, preferVersion) {
   try {
     await execFileAsync(java, ['-jar', INSTALLER_FILE, ...args], { cwd: dir, maxBuffer: 64 * 1024 * 1024, timeout: 15 * 60 * 1000 });
   } catch (err) {
@@ -52,7 +66,7 @@ async function runInstaller(java, dir, args) {
   for (const leftover of [INSTALLER_FILE, `${INSTALLER_FILE}.log`, 'installer.log', 'run.sh', 'run.bat']) {
     await fs.promises.rm(path.join(dir, leftover), { force: true });
   }
-  const launch = await detectLaunch(dir);
+  const launch = await detectLaunch(dir, preferVersion);
   if (!launch) throw new Error('El instalador terminó, pero no encontré cómo arrancar el server.');
   return launch;
 }
@@ -93,6 +107,27 @@ async function setProperties(file, changes) {
   while (out.length && out[out.length - 1] === '') out.pop();
   for (const [key, value] of pending) out.push(`${key}=${value}`);
   await fs.promises.writeFile(file, `${out.join('\n')}\n`);
+}
+
+// Lee server.properties como un objeto { clave: valor } (con los \uXXXX ya
+// convertidos a texto).
+async function readProperties(file) {
+  let text = '';
+  try {
+    text = await fs.promises.readFile(file, 'utf8');
+  } catch {
+    return {};
+  }
+  const props = {};
+  for (const line of text.split(/\r?\n/)) {
+    const match = /^\s*([^#!=\s][^=]*?)\s*=\s*(.*)$/.exec(line);
+    if (match) props[match[1]] = unescapeProperty(match[2]);
+  }
+  return props;
+}
+
+function unescapeProperty(text) {
+  return text.replace(/\\u([0-9a-fA-F]{4})/g, (_m, hex) => String.fromCharCode(parseInt(hex, 16))).replace(/\\(.)/g, '$1');
 }
 
 // server.properties guarda el texto en formato .properties de Java: lo que no
@@ -145,16 +180,16 @@ class ServerStore {
     return meta;
   }
 
-  async create({ name, type, mcVersion, ramMb, onlineMode }, onProgress = () => {}) {
+  async create({ name, type, mcVersion, ramMb, onlineMode, loaderVersion, id: wantedId }, onProgress = () => {}) {
     name = String(name || '').trim().slice(0, 40);
     if (!name) throw new Error('Ponele un nombre al server.');
     if (!SERVER_TYPES[type]) throw new Error('Elegí un tipo de server.');
     if (!mcVersion) throw new Error('Elegí una versión de Minecraft.');
 
     onProgress({ step: 'resolve' });
-    const jar = await resolveServerJar(type, mcVersion);
+    const jar = await resolveServerJar(type, mcVersion, { loaderVersion });
 
-    const id = makeId(name);
+    const id = wantedId || makeId(name);
     const dir = this.dir(id);
     await fs.promises.mkdir(dir, { recursive: true });
 
@@ -168,7 +203,7 @@ class ServerStore {
       let launch = null;
       if (jar.installer) {
         onProgress({ step: 'install' });
-        launch = await runInstaller(java, dir, jar.installer.args);
+        launch = await runInstaller(java, dir, jar.installer.args, jar.loaderVersion);
       }
 
       const meta = {
@@ -222,6 +257,75 @@ class ServerStore {
     if (Object.keys(props).length) await setProperties(path.join(dir, 'server.properties'), props);
     await writeJson(path.join(dir, META_FILE), meta);
     return meta;
+  }
+
+  // Cambia la versión de Minecraft de un server que ya existe: baja el server
+  // nuevo, reinstala el cargador si hace falta y actualiza los mods y plugins.
+  // Los que no tienen versión para la nueva quedan aparte, desactivados.
+  // (Antes de llamarla, main.js hace un backup del mundo.)
+  async changeVersion(id, mcVersion, onProgress = () => {}) {
+    const meta = await this.get(id);
+    const dir = this.dir(id);
+    if (meta.mcVersion === mcVersion) throw new Error('El server ya está en esa versión.');
+    onProgress({ step: 'resolve' });
+    const jar = await resolveServerJar(meta.type, mcVersion);
+    const dest = path.join(dir, jar.installer ? INSTALLER_FILE : `${JAR_FILE}.nuevo`);
+    await downloadFile(jar.url, dest, {
+      sha1: jar.sha1,
+      sha256: jar.sha256,
+      onProgress: (received, total) => onProgress({ step: 'jar', received, total }),
+    });
+    const java = await ensureJava(this.dataDir, jar.javaMajor, (received, total) => onProgress({ step: 'java', received, total }));
+    let launch = null;
+    if (jar.installer) {
+      onProgress({ step: 'install' });
+      launch = await runInstaller(java, dir, jar.installer.args, jar.loaderVersion);
+    } else {
+      await fs.promises.rename(dest, path.join(dir, JAR_FILE));
+    }
+
+    let disabled = [];
+    if (TARGETS[meta.type] && meta.addons && Object.keys(meta.addons).length) {
+      onProgress({ step: 'addons' });
+      const result = await updateAll(dir, meta, mcVersion);
+      const folder = path.join(dir, TARGETS[meta.type].dir);
+      const off = path.join(dir, `${TARGETS[meta.type].dir}-desactivados`);
+      for (const [project, info] of Object.entries(result.addons)) {
+        const file = addonFile(info);
+        if (!result.missing.includes((info && info.title) || project) || !file) continue;
+        await fs.promises.mkdir(off, { recursive: true });
+        await fs.promises.rename(path.join(folder, file), path.join(off, file)).catch(() => {});
+        delete result.addons[project];
+      }
+      meta.addons = result.addons;
+      disabled = result.missing;
+    }
+
+    Object.assign(meta, {
+      mcVersion,
+      releaseTime: jar.releaseTime || null,
+      javaMajor: jar.javaMajor,
+      loaderVersion: jar.loaderVersion || null,
+      launch,
+      // El marcador de vida puede cambiar de formato entre versiones.
+      healthApplied: null,
+    });
+    await writeJson(path.join(dir, META_FILE), meta);
+    return { meta, disabled };
+  }
+
+  async properties(id) {
+    return readProperties(path.join(this.dir(id), 'server.properties'));
+  }
+
+  // Carpeta del mundo que usa el server ahora (la opción level-name).
+  async worldName(id) {
+    const name = (await this.properties(id))['level-name'] || 'world';
+    return /^[^/\\]+$/.test(name) && name !== '..' ? name : 'world';
+  }
+
+  async worldDir(id) {
+    return path.join(this.dir(id), await this.worldName(id));
   }
 
   async writeMeta(meta) {
@@ -288,4 +392,4 @@ class ServerStore {
   }
 }
 
-module.exports = { ServerStore, JAR_FILE, DEFAULT_PORT, MIN_RAM_MB };
+module.exports = { ServerStore, JAR_FILE, DEFAULT_PORT, MIN_RAM_MB, readProperties, setProperties, escapeProperty, readJson, writeJson, makeId };

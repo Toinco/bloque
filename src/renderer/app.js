@@ -1,6 +1,4 @@
-const api = window.bloque;
-const { blockIcon, landscape, face } = window.pixels;
-const $ = (id) => document.getElementById(id);
+// Estado general, barra lateral, vista del server, consola, chat y creación de servers.
 
 const STATUS_LABELS = {
   stopped: 'Apagado',
@@ -10,7 +8,7 @@ const STATUS_LABELS = {
   crashed: 'Se cerró con error',
 };
 const MAX_CONSOLE_LINES = 2000;
-const SHARED_POLL_MS = 20000;
+const TABS = ['console', 'chat', 'people', 'world', 'mods', 'perf', 'backups', 'settings'];
 
 // Tipos de server en el orden en que se ofrecen al crear uno.
 const TYPE_INFO = [
@@ -23,6 +21,7 @@ const TYPE_INFO = [
 
 const state = {
   info: null,
+  settings: {},
   servers: [],
   selectedId: null,
   runner: { serverId: null, status: 'stopped', players: [] },
@@ -31,12 +30,17 @@ const state = {
   shared: {},
   versions: {},
   creating: false,
+  samples: [],
+  pregen: null,
+  chat: [],
+  chatUnread: 0,
+  update: null,
 };
 
 const selected = () => state.servers.find((s) => s.id === state.selectedId) || null;
 const isActive = (server) =>
   Boolean(server) && state.runner.serverId === server.id && !['stopped', 'crashed'].includes(state.runner.status);
-const gb = (mb) => `${(mb / 1024).toLocaleString('es', { maximumFractionDigits: 1 })} GB`;
+const isRunningNow = (server) => Boolean(server) && state.runner.serverId === server.id && state.runner.status === 'running';
 const typeLabel = (type) => (state.info.types[type] ? state.info.types[type].label : type);
 const isPaper = (server) => server.type === 'paper';
 const sharedStatus = (server) => (server && server.shared ? state.shared[server.id] || null : null);
@@ -45,58 +49,6 @@ const hostedElsewhere = (server) => {
   const s = sharedStatus(server);
   return Boolean(s && s.host && !s.hostIsMe && !isActive(server));
 };
-
-function el(tag, className, text) {
-  const node = document.createElement(tag);
-  if (className) node.className = className;
-  if (text !== undefined) node.textContent = text;
-  return node;
-}
-
-function img(src, className) {
-  const node = el('img', className);
-  node.alt = '';
-  node.src = src;
-  return node;
-}
-
-function timeAgo(iso) {
-  if (!iso) return '';
-  const minutes = Math.round((Date.now() - Date.parse(iso)) / 60000);
-  if (minutes < 1) return 'recién';
-  if (minutes < 60) return `hace ${minutes} min`;
-  const hours = Math.round(minutes / 60);
-  if (hours < 24) return `hace ${hours} h`;
-  const days = Math.round(hours / 24);
-  return `hace ${days} día${days === 1 ? '' : 's'}`;
-}
-
-let toastTimer = null;
-function toast(message, bad = false) {
-  const node = $('toast');
-  node.textContent = message;
-  node.classList.toggle('bad', bad);
-  node.hidden = false;
-  clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => {
-    node.hidden = true;
-  }, bad ? 7000 : 2800);
-}
-
-async function run(action) {
-  try {
-    return await action();
-  } catch (err) {
-    toast(err.message, true);
-    return undefined;
-  }
-}
-
-// Pantalla de espera para tareas largas (compartir, sincronizar).
-function busy(text) {
-  $('busy-text').textContent = text || '';
-  $('busy').hidden = !text;
-}
 
 // Con un server compartido apagado, cada cambio trae lo último de la carpeta
 // compartida y lo vuelve a subir: puede tardar unos segundos.
@@ -128,8 +80,12 @@ function renderSidebar() {
 
       const text = el('span', 'server-item-text');
       text.append(el('span', 'server-item-name', server.name));
-      const sub = el('span', 'server-item-sub', `${typeLabel(server.type)} ${server.mcVersion}`);
-      if (server.shared) sub.append(el('span', 'shared-mark', ' · compartido'));
+      const shared = sharedStatus(server);
+      let subText = `${typeLabel(server.type)} ${server.mcVersion}`;
+      if (status === 'running') subText = `${state.runner.players.length} jugando`;
+      else if (hostedElsewhere(server)) subText = `Lo prendió ${shortName(shared.host)}`;
+      const sub = el('span', 'server-item-sub', subText);
+      if (server.shared && !hostedElsewhere(server) && status !== 'running') sub.append(el('span', 'shared-mark', ' · compartido'));
       text.append(sub);
       item.append(iconBox, text);
       item.addEventListener('click', () => selectServer(server.id));
@@ -149,6 +105,13 @@ function renderSidebar() {
         : t.status === 'error'
           ? 'Túnel con problemas'
           : 'Túnel listo';
+
+  const update = state.update;
+  $('update-card').hidden = !update;
+  if (update) {
+    $('update-version').textContent = update.version;
+    $('update-by').textContent = `La compartió ${shortName(update.by)}`;
+  }
 }
 
 // ---------- Vista del server ----------
@@ -169,7 +132,7 @@ function renderServer() {
   const shared = sharedStatus(server);
 
   // De día cuando está prendido, de noche cuando está apagado.
-  const sceneKey = `${server.id}:${running || elsewhere}`;
+  const sceneKey = `${server.id}:${running || elsewhere}:${state.settings.theme}`;
   if (sceneKey !== lastScene) {
     lastScene = sceneKey;
     $('hero-scene').src = landscape(server.id, { day: running || elsewhere });
@@ -178,6 +141,7 @@ function renderServer() {
 
   $('server-name').textContent = server.name;
   $('tab-mods-label').textContent = isPaper(server) ? 'Plugins' : 'Mods';
+  $('kind-addon').textContent = isPaper(server) ? 'Plugins' : 'Mods';
 
   const chips = [
     [`${typeLabel(server.type)} ${server.mcVersion}`, ''],
@@ -185,11 +149,13 @@ function renderServer() {
     [server.onlineMode ? 'Solo premium' : 'Acepta no premium', server.onlineMode ? '' : 'gold'],
   ];
   if (server.shared) chips.push(['Compartido', 'diamond']);
+  if (server.bedrock) chips.push(['Bedrock', 'diamond']);
+  if (server.modpack) chips.push([server.modpack.title, '']);
   $('server-chips').replaceChildren(...chips.map(([text, tone]) => el('span', `chip${tone ? ` ${tone}` : ''}`, text)));
 
   const pill = $('status-pill');
   if (elsewhere) {
-    pill.textContent = `Lo prendió ${shared.host}`;
+    pill.textContent = `Lo prendió ${shortName(shared.host)}`;
     pill.className = 'pill other';
   } else {
     pill.textContent = STATUS_LABELS[status];
@@ -202,13 +168,16 @@ function renderServer() {
   power.className = `mc-btn big ${on ? 'mc-red' : 'mc-green'}`;
   power.disabled = status === 'stopping' || otherBusy || elsewhere;
   power.title = otherBusy ? 'Ya hay otro server prendido. Apagalo primero.' : elsewhere ? `Lo tiene prendido ${shared.host}.` : '';
+  $('restart').hidden = !running;
 
   renderStats(server, { mine, status, running, elsewhere });
   renderSharedBanner(server);
   $('command-input').disabled = !mine || !on;
+  $('chat-input').disabled = !running;
   renderAddress(server, running);
   $('delete-server').disabled = isActive(server);
   $('unlink-tunnel').hidden = !state.tunnel.linked;
+  $('invite').hidden = !server.shared;
 }
 
 function setStat(id, value, sub, tone = '') {
@@ -218,12 +187,22 @@ function setStat(id, value, sub, tone = '') {
   $(`${id}-sub`).textContent = sub || '';
 }
 
+function tpsTone(tps) {
+  return tps >= 19 ? 'good' : tps >= 15 ? 'mid' : 'bad';
+}
+
 function renderStats(server, { running, elsewhere }) {
-  const players = running ? state.runner.players : [];
-  setStat('stat-players', running ? String(players.length) : '—', running ? players.join(', ') || 'Nadie todavía' : elsewhere ? 'En otra compu' : 'Apagado', running && players.length ? 'good' : '');
+  const shared = sharedStatus(server);
+  const remotePlayers = elsewhere && shared ? shared.players || [] : [];
+  const players = running ? state.runner.players : remotePlayers;
+  setStat(
+    'stat-players',
+    running || elsewhere ? String(players.length) : '—',
+    running || elsewhere ? players.join(', ') || 'Nadie todavía' : 'Apagado',
+    (running || elsewhere) && players.length ? 'good' : '',
+  );
 
   const t = state.tunnel;
-  const shared = sharedStatus(server);
   const sharedTunnel = Boolean(shared && shared.hasTunnel);
   if (!t.linked && !sharedTunnel) setStat('stat-tunnel', 'Sin conectar', 'Conectalo abajo', 'bad');
   else if (running && t.status === 'online') setStat('stat-tunnel', 'Activo', sharedTunnel ? 'Túnel compartido' : 'playit.gg', 'good');
@@ -240,10 +219,16 @@ function renderStats(server, { running, elsewhere }) {
     setStat('stat-ping', '—', running ? 'Sin medir' : '');
   }
 
-  if (server.shared) {
+  const last = state.samples[state.samples.length - 1];
+  if (running) {
+    $('stat-world-label').textContent = 'Rendimiento';
+    if (last && last.tps !== null) setStat('stat-world', `${last.tps} TPS`, `${last.ramMb ? gb(last.ramMb) : '—'} · ${last.cpu ?? '—'}% CPU`, tpsTone(last.tps));
+    else if (last) setStat('stat-world', last.ramMb ? gb(last.ramMb) : '…', `${last.cpu ?? '—'}% del procesador`);
+    else setStat('stat-world', '…', 'Midiendo');
+  } else if (server.shared) {
     $('stat-world-label').textContent = 'Mundo';
     if (shared && shared.available === false) setStat('stat-world', 'Sin carpeta', 'Revisá Google Drive', 'bad');
-    else if (shared && shared.savedBy) setStat('stat-world', timeAgo(shared.savedAt), `Guardado por ${shared.savedBy}`);
+    else if (shared && shared.savedBy) setStat('stat-world', timeAgo(shared.savedAt), `Guardado por ${shortName(shared.savedBy)}`);
     else setStat('stat-world', '—', 'Compartido');
   } else {
     $('stat-world-label').textContent = 'Memoria';
@@ -264,13 +249,13 @@ function renderSharedBanner(server) {
     text = 'No encuentro la carpeta compartida en esta compu. Abrí Google Drive (o la app que la sincroniza) y esperá a que termine.';
     warn = true;
   } else if (isActive(server)) {
-    text = 'Lo tenés prendido vos. Cuando lo apagues, el mundo se sube a la carpeta compartida para los demás.';
+    text = 'Lo tenés prendido vos. Cuando lo apagues, se sube a la carpeta compartida solo lo que cambió del mundo.';
   } else if (shared.host && !shared.hostIsMe) {
-    text = `${shared.host} lo tiene prendido ahora. Podés entrar a jugar con la dirección de abajo.`;
+    text = `${shortName(shared.host)} lo tiene prendido${shared.startedAt ? ` desde ${timeAgo(shared.startedAt)}` : ''}. Podés entrar a jugar con la dirección de abajo.`;
   } else if (!shared.upToDate && shared.savedBy) {
-    text = `Hay una versión más nueva guardada por ${shared.savedBy} (${timeAgo(shared.savedAt)}). Se baja sola cuando lo prendas.`;
+    text = `Hay una versión más nueva guardada por ${shortName(shared.savedBy)} (${timeAgo(shared.savedAt)}). Se baja sola cuando lo prendas.`;
   } else {
-    text = `Server compartido. Lo puede prender cualquiera que tenga la carpeta${shared.savedBy ? `; la última vez lo guardó ${shared.savedBy}, ${timeAgo(shared.savedAt)}` : ''}.`;
+    text = `Server compartido. Lo puede prender cualquiera que tenga la carpeta${shared.savedBy ? `; la última vez lo guardó ${shortName(shared.savedBy)}, ${timeAgo(shared.savedAt)}` : ''}.`;
   }
   $('shared-text').textContent = text;
   banner.classList.toggle('warn', warn);
@@ -282,9 +267,17 @@ function addressFor(server, running) {
   const t = state.tunnel;
   const shared = sharedStatus(server);
   const sharedTunnel = Boolean(shared && shared.hasTunnel);
-  if (running) return { address: t.address, port: t.publicPort, live: t.status === 'online' && Boolean(t.address), sharedTunnel };
-  if (sharedTunnel) return { address: shared.address, port: null, live: hostedElsewhere(server), sharedTunnel };
-  return { address: t.address, port: t.publicPort, live: false, sharedTunnel };
+  if (running) {
+    return {
+      address: t.address,
+      port: t.publicPort,
+      live: t.status === 'online' && Boolean(t.address),
+      sharedTunnel,
+      bedrock: t.bedrockAddress ? `${t.bedrockAddress}:${t.bedrockPort}` : null,
+    };
+  }
+  if (sharedTunnel) return { address: shared.address, port: null, live: hostedElsewhere(server), sharedTunnel, bedrock: shared.bedrockAddress };
+  return { address: t.address, port: t.publicPort, live: false, sharedTunnel, bedrock: null };
 }
 
 function renderAddress(server, running) {
@@ -307,6 +300,9 @@ function renderAddress(server, running) {
     text.textContent = info.address || (running && t.status === 'starting' ? 'Pidiendo dirección…' : 'Aparece cuando prendas el server');
     text.classList.toggle('dim', !info.live);
     $('copy-address').disabled = !info.address;
+
+    $('bedrock-row').hidden = !(server.bedrock && info.bedrock);
+    $('bedrock-text').textContent = info.bedrock || '';
 
     const check = $('address-check');
     const c = state.check;
@@ -340,20 +336,94 @@ function renderAddress(server, running) {
   }
 
   const lan = state.info.lanAddress;
-  const hints = ['Vos, desde esta compu, entrás con: localhost'];
-  if (lan) hints.push(`Alguien en tu mismo WiFi: ${lan}`);
-  if (info.address && info.port) hints.push(`Si a un amigo no le conecta, que pruebe con ${info.address}:${info.port}`);
+  const hints = ['Desde esta compu: localhost'];
+  if (lan) hints.push(`Mismo WiFi: ${lan}`);
+  if (info.address && info.port) hints.push(`Si no conecta: ${info.address}:${info.port}`);
   $('local-hint').textContent = running ? hints.join(' · ') : '';
 }
 
 // ---------- Consola ----------
+
+// Comandos para autocompletar. Los argumentos: una lista fija o "player".
+const COMMANDS = {
+  advancement: [['grant', 'revoke'], 'player', ['everything', 'only']],
+  ban: ['player'],
+  'ban-ip': [],
+  banlist: [['players', 'ips']],
+  clear: ['player'],
+  defaultgamemode: [['survival', 'creative', 'adventure', 'spectator']],
+  deop: ['player'],
+  difficulty: [['peaceful', 'easy', 'normal', 'hard']],
+  effect: [['give', 'clear'], 'player', ['minecraft:speed', 'minecraft:night_vision', 'minecraft:regeneration', 'minecraft:haste', 'minecraft:invisibility']],
+  enchant: ['player'],
+  execute: [],
+  experience: [['add', 'set', 'query'], 'player'],
+  fill: [],
+  forceload: [['add', 'remove', 'query']],
+  gamemode: [['survival', 'creative', 'adventure', 'spectator'], 'player'],
+  gamerule: [['keepInventory', 'doDaylightCycle', 'doWeatherCycle', 'mobGriefing', 'doInsomnia', 'playersSleepingPercentage', 'doFireTick', 'showDeathMessages', 'spawnRadius']],
+  give: ['player', ['minecraft:diamond', 'minecraft:netherite_ingot', 'minecraft:golden_apple', 'minecraft:elytra', 'minecraft:totem_of_undying', 'minecraft:torch', 'minecraft:bread']],
+  help: [],
+  kick: ['player'],
+  kill: ['player'],
+  list: [],
+  locate: [['structure', 'biome'], ['minecraft:village_plains', 'minecraft:stronghold', 'minecraft:ancient_city', 'minecraft:trial_chambers']],
+  me: [],
+  msg: ['player'],
+  op: ['player'],
+  pardon: ['player'],
+  particle: [],
+  playsound: [],
+  recipe: [['give', 'take'], 'player', ['*']],
+  reload: [],
+  'save-all': [['flush']],
+  'save-off': [],
+  'save-on': [],
+  say: [],
+  seed: [],
+  setblock: [],
+  setworldspawn: [],
+  spawnpoint: ['player'],
+  spectate: [],
+  stop: [],
+  summon: [['minecraft:zombie', 'minecraft:villager', 'minecraft:cow', 'minecraft:horse', 'minecraft:lightning_bolt', 'minecraft:wolf', 'minecraft:cat']],
+  teleport: ['player', 'player'],
+  tell: ['player'],
+  tellraw: [['@a']],
+  tick: [['query', 'rate', 'freeze', 'unfreeze', 'sprint']],
+  time: [['set', 'add', 'query'], ['day', 'noon', 'night', 'midnight']],
+  title: [['@a'], ['title', 'subtitle', 'actionbar', 'clear']],
+  tp: ['player', 'player'],
+  w: ['player'],
+  weather: [['clear', 'rain', 'thunder']],
+  whitelist: [['add', 'remove', 'list', 'on', 'off', 'reload'], 'player'],
+  worldborder: [['set', 'add', 'center', 'get']],
+  xp: [['add', 'set', 'query'], 'player'],
+};
+const EXTRA_COMMANDS = {
+  paper: { tps: [], mspt: [], plugins: [], version: [], timings: [] },
+  forge: { forge: [['tps', 'entity', 'generate']] },
+  neoforge: { neoforge: [['tps', 'entity', 'generate']] },
+};
+
+let consoleFilter = 'all';
+let consoleSearch = '';
+const history = new Map(); // por server
+let historyIndex = -1;
+let suggestions = [];
+let suggestIndex = 0;
 
 function lineKind(line) {
   if (line.kind !== 'out') return line.kind;
   if (/\b(ERROR|FATAL|SEVERE)\b|Exception/.test(line.text)) return 'err';
   if (/\bWARN(ING)?\b/.test(line.text)) return 'warn';
   if (/ (joined|left) the game$/.test(line.text)) return 'join';
+  if (/\]:? (?:\[Not Secure\] )?<[^>]+> /.test(line.text)) return 'chat';
   return 'out';
+}
+
+function lineVisible(node) {
+  return !consoleSearch || node.textContent.toLowerCase().includes(consoleSearch);
 }
 
 function appendLine(line) {
@@ -361,7 +431,9 @@ function appendLine(line) {
   const empty = box.querySelector('.console-empty');
   if (empty) empty.remove();
   const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-  box.append(el('div', `line ${lineKind(line)}`, line.text));
+  const node = el('div', `line ${lineKind(line)}`, line.text);
+  if (!lineVisible(node)) node.hidden = true;
+  box.append(node);
   while (box.childElementCount > MAX_CONSOLE_LINES) box.firstElementChild.remove();
   if (stick) box.scrollTop = box.scrollHeight;
 }
@@ -377,54 +449,198 @@ function resetConsole(lines) {
   box.scrollTop = box.scrollHeight;
 }
 
-// ---------- Ajustes ----------
-
-function setupRamSlider(slider, valueEl, hintEl, valueMb) {
-  const { totalMb, maxMb } = state.info.ram;
-  slider.min = 1024;
-  slider.max = maxMb;
-  slider.value = Math.min(maxMb, valueMb);
-  const refresh = () => {
-    const mb = Number(slider.value);
-    valueEl.textContent = gb(mb);
-    hintEl.textContent =
-      mb > totalMb / 2
-        ? `Es más de la mitad de la memoria de esta compu (${gb(totalMb)}). Si además jugás acá, puede ir lento.`
-        : `Esta compu tiene ${gb(totalMb)}. Para vanilla con amigos alcanzan 2 a 4 GB; con muchos mods, 6 o más.`;
-  };
-  slider.oninput = refresh;
-  refresh();
+function applyConsoleFilter() {
+  const box = $('console');
+  box.dataset.filter = consoleFilter;
+  for (const node of box.querySelectorAll('.line')) node.hidden = !lineVisible(node);
+  box.scrollTop = box.scrollHeight;
 }
 
-function fillSettings(server) {
-  $('set-name').value = server.name;
-  setupRamSlider($('set-ram'), $('set-ram-value'), $('set-ram-hint'), server.ramMb);
-  $('set-offline').checked = !server.onlineMode;
-  $('settings-saved').textContent = '';
-  renderShareCard(server);
+function knownPlayers() {
+  const names = new Set(state.runner.players);
+  if (typeof people !== 'undefined') for (const p of people.players || []) names.add(p.name);
+  return [...names];
 }
 
-function renderShareCard(server) {
-  $('share-off').hidden = Boolean(server.shared);
-  $('share-on').hidden = !server.shared;
-  if (server.shared) {
-    $('share-folder').textContent = `Carpeta compartida: ${server.shared.folder}`;
-  } else {
-    const linked = state.tunnel.linked;
-    $('share-tunnel').disabled = !linked;
-    if (!linked) $('share-tunnel').checked = false;
-    $('share-tunnel-hint').textContent = linked
-      ? 'La dirección para entrar es siempre la misma, lo prenda quien lo prenda. Quienes tengan la carpeta pueden usar tu túnel de playit.'
-      : 'Conectá primero tu túnel para poder compartirlo. Si no, cada uno usa el suyo y la dirección cambia según quién lo prenda.';
+function commandTable() {
+  const server = selected();
+  const table = { ...COMMANDS, ...((server && EXTRA_COMMANDS[server.type]) || {}) };
+  if (server && server.addons && server.addons.chunky) table.chunky = [['start', 'pause', 'continue', 'cancel', 'radius', 'spawn', 'world']];
+  if (server && server.bluemap) table.bluemap = [['reload', 'render', 'purge', 'status']];
+  if (server && server.addons && server.addons.skinsrestorer) table.skin = [['set', 'clear', 'update'], 'player'];
+  return table;
+}
+
+function computeSuggestions(value) {
+  const parts = value.replace(/^\//, '').split(' ');
+  const table = commandTable();
+  if (parts.length === 1) {
+    const word = parts[0].toLowerCase();
+    if (!word) return [];
+    return Object.keys(table)
+      .filter((c) => c.startsWith(word) && c !== word)
+      .slice(0, 8)
+      .map((c) => ({ label: c, apply: `${c} ` }));
+  }
+  const spec = table[parts[0].toLowerCase()];
+  if (!spec) return [];
+  const index = parts.length - 2;
+  const options = spec[index] === 'player' ? [...knownPlayers(), '@a', '@p', '@s'] : Array.isArray(spec[index]) ? spec[index] : [];
+  const word = parts[parts.length - 1].toLowerCase();
+  const prefix = parts.slice(0, -1).join(' ');
+  return options
+    .filter((o) => o.toLowerCase().startsWith(word) && o.toLowerCase() !== word)
+    .slice(0, 8)
+    .map((o) => ({ label: o, apply: `${prefix} ${o} ` }));
+}
+
+function renderSuggestions() {
+  const box = $('command-suggest');
+  box.hidden = !suggestions.length;
+  box.replaceChildren(
+    ...suggestions.map((s, i) => {
+      const item = el('div', `suggest-item${i === suggestIndex ? ' active' : ''}`, s.label);
+      item.addEventListener('mousedown', (event) => {
+        event.preventDefault();
+        acceptSuggestion(i);
+      });
+      return item;
+    }),
+  );
+}
+
+function acceptSuggestion(i) {
+  const s = suggestions[i];
+  if (!s) return;
+  const input = $('command-input');
+  input.value = s.apply;
+  suggestions = computeSuggestions(input.value);
+  suggestIndex = 0;
+  renderSuggestions();
+  input.focus();
+}
+
+function onCommandKey(event) {
+  const input = event.target;
+  if (suggestions.length && (event.key === 'Tab' || (event.key === 'Enter' && suggestIndex > 0))) {
+    event.preventDefault();
+    acceptSuggestion(suggestIndex);
+    return;
+  }
+  if (suggestions.length && (event.key === 'ArrowDown' || event.key === 'ArrowUp')) {
+    event.preventDefault();
+    suggestIndex = (suggestIndex + (event.key === 'ArrowDown' ? 1 : suggestions.length - 1)) % suggestions.length;
+    renderSuggestions();
+    return;
+  }
+  if (event.key === 'Escape') {
+    suggestions = [];
+    renderSuggestions();
+    return;
+  }
+  const list = history.get(state.selectedId) || [];
+  if (event.key === 'ArrowUp' && list.length) {
+    event.preventDefault();
+    historyIndex = Math.min(list.length - 1, historyIndex + 1);
+    input.value = list[list.length - 1 - historyIndex];
+    suggestions = [];
+    renderSuggestions();
+  } else if (event.key === 'ArrowDown' && historyIndex >= 0) {
+    event.preventDefault();
+    historyIndex--;
+    input.value = historyIndex >= 0 ? list[list.length - 1 - historyIndex] : '';
   }
 }
 
+async function sendCommand(event) {
+  event.preventDefault();
+  const input = $('command-input');
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = '';
+  suggestions = [];
+  renderSuggestions();
+  const list = history.get(state.selectedId) || [];
+  if (list[list.length - 1] !== text) list.push(text);
+  if (list.length > 100) list.shift();
+  history.set(state.selectedId, list);
+  historyIndex = -1;
+  await run(() => api.call('server:command', text));
+}
+
+// ---------- Chat ----------
+
+function chatEntry(entry) {
+  const row = el('div', `chat-line${entry.system ? ' system' : ''}${entry.fromApp ? ' mine' : ''}`);
+  const time = el('span', 'chat-time', new Date(entry.at).toLocaleTimeString('es', { hour: '2-digit', minute: '2-digit' }));
+  if (entry.system) {
+    row.append(time, el('span', 'chat-system', `${entry.name} ${entry.system === 'join' ? 'entró al server' : 'salió del server'}`));
+  } else {
+    if (entry.name) row.append(time, img(face(entry.name), 'pixel chat-face'), el('strong', 'chat-name', entry.name));
+    else row.append(time, el('strong', 'chat-name server', 'Server'));
+    row.append(el('span', 'chat-text', entry.text));
+  }
+  return row;
+}
+
+function renderChat() {
+  const server = selected();
+  const log = $('chat-log');
+  const elsewhere = server && hostedElsewhere(server);
+  $('chat-note').hidden = !elsewhere && isActive(server);
+  $('chat-note').textContent = elsewhere
+    ? `El chat se ve en la compu que tiene prendido el server (${shortName(sharedStatus(server).host)}). Entrá al juego para hablar.`
+    : 'Prendé el server para leer y escribir en el chat sin entrar al juego.';
+  if (!state.chat.length) {
+    log.replaceChildren(el('div', 'console-empty', 'Todavía no escribió nadie.'));
+    return;
+  }
+  log.replaceChildren(...state.chat.map(chatEntry));
+  log.scrollTop = log.scrollHeight;
+}
+
+function onChatMessage(message) {
+  if (message.serverId !== state.selectedId) return;
+  state.chat.push(message);
+  if (state.chat.length > 300) state.chat.shift();
+  if (currentTab() === 'chat') {
+    const log = $('chat-log');
+    const empty = log.querySelector('.console-empty');
+    if (empty) empty.remove();
+    log.append(chatEntry(message));
+    log.scrollTop = log.scrollHeight;
+  } else if (!message.system && !message.fromApp) {
+    state.chatUnread++;
+    $('chat-unread').textContent = String(state.chatUnread);
+    $('chat-unread').hidden = false;
+  }
+}
+
+async function sendChat(event) {
+  event.preventDefault();
+  const input = $('chat-input');
+  const text = input.value.trim();
+  if (!text) return;
+  input.value = '';
+  await run(() => api.call('chat:send', text));
+}
+
+// ---------- Pestañas ----------
+
 function showTab(name) {
   document.querySelectorAll('.tab').forEach((tab) => tab.classList.toggle('active', tab.dataset.tab === name));
-  for (const tab of ['console', 'people', 'mods', 'backups', 'settings']) $(`tab-${tab}`).hidden = name !== tab;
+  for (const tab of TABS) $(`tab-${tab}`).hidden = name !== tab;
+  if (name === 'chat') {
+    state.chatUnread = 0;
+    $('chat-unread').hidden = true;
+    renderChat();
+  }
   if (name === 'people') loadPeople();
+  if (name === 'world') loadWorld();
   if (name === 'mods') loadMods();
-  if (name === 'backups') loadBackups();
+  if (name === 'perf') renderPerf();
+  if (name === 'backups') loadHistory();
+  if (name === 'settings') fillSettings(selected());
 }
 
 function currentTab() {
@@ -444,387 +660,25 @@ async function setFlags(flags) {
   return Boolean(ok);
 }
 
-// ---------- Mods y plugins ----------
-
-let mods = { installed: [], results: [], query: null, busy: false, searched: false };
-
-function emptyRow(text) {
-  return el('div', 'list-empty', text);
-}
-
-async function loadMods() {
-  const server = selected();
-  if (!server) return;
-  const vanilla = server.type === 'vanilla';
-  $('mods-vanilla').hidden = !vanilla;
-  $('mods-body').hidden = vanilla;
-  if (vanilla) return;
-  const installed = await run(() => api.call('addons:list', server.id));
-  if (state.selectedId !== server.id) return;
-  mods.installed = installed || [];
-  renderMods();
-  if (!mods.searched) searchMods('');
-}
-
-function renderMods() {
-  const server = selected();
-  if (!server || server.type === 'vanilla') return;
-  const word = isPaper(server) ? 'plugins' : 'mods';
-  $('mods-installed-title').textContent = `${isPaper(server) ? 'Plugins' : 'Mods'} instalados`;
-  $('mods-query').placeholder = `Buscar ${word} gratis en Modrinth (por ejemplo: ${isPaper(server) ? 'essentials' : 'waystones'})`;
-  $('mods-note').textContent = isActive(server)
-    ? `Los cambios en los ${word} se aplican cuando apagás y prendés el server.`
-    : isPaper(server)
-      ? 'Los plugins solo se instalan en el server: tus amigos no tienen que instalar nada.'
-      : `Los mods marcados con "Tus amigos también lo necesitan" se instalan además en el Minecraft de cada jugador, con ${typeLabel(server.type)}.`;
-
-  const installedProjects = new Set(mods.installed.map((m) => m.project).filter(Boolean));
-  $('mods-installed').replaceChildren(
-    ...(mods.installed.length
-      ? mods.installed.map((item) => {
-          const row = el('div', 'item');
-          row.append(img(blockIcon(server.type, item.file), 'pixel avatar'), el('span', 'item-name', item.title));
-          const remove = el('button', 'btn btn-ghost', 'Quitar');
-          remove.disabled = mods.busy;
-          remove.addEventListener('click', () => removeMod(item));
-          row.append(remove);
-          return row;
-        })
-      : [emptyRow(`Todavía no hay ${word} instalados.`)]),
-  );
-
-  if (mods.results === null) {
-    $('mods-results').replaceChildren(emptyRow('Buscando…'));
-    return;
-  }
-  $('mods-results').replaceChildren(
-    ...(mods.results.length
-      ? mods.results.map((addon) => {
-          const row = el('div', 'item');
-          const icon = el('img', 'addon-icon');
-          icon.alt = '';
-          if (addon.icon && addon.icon.startsWith('https://cdn.modrinth.com/')) icon.src = addon.icon;
-          const text = el('div', 'addon-text');
-          text.append(el('span', 'addon-title', addon.title), el('span', 'addon-desc', addon.description));
-          row.append(icon, text);
-          if (addon.clientRequired) row.append(el('span', 'badge warn', 'Tus amigos también lo necesitan'));
-          const has = installedProjects.has(addon.id) || installedProjects.has(addon.slug);
-          const button = el('button', has ? 'btn btn-ghost' : 'mc-btn mc-green', has ? 'Instalado' : 'Instalar');
-          button.disabled = has || mods.busy;
-          button.addEventListener('click', () => installMod(addon));
-          row.append(button);
-          return row;
-        })
-      : [emptyRow(mods.query ? 'No encontré nada compatible con esta versión.' : 'No hay resultados.')]),
-  );
-}
-
-async function searchMods(query) {
-  const server = selected();
-  if (!server) return;
-  mods.query = query;
-  mods.results = null;
-  mods.searched = true;
-  renderMods();
-  const results = await run(() => api.call('addons:search', server.id, query));
-  if (state.selectedId !== server.id || mods.query !== query) return;
-  mods.results = results || [];
-  renderMods();
-}
-
-async function installMod(addon) {
-  const server = selected();
-  if (!server || mods.busy) return;
-  mods.busy = true;
-  renderMods();
-  const ok = await run(async () => {
-    await sharedCall(server, 'addons:install', server.id, addon.id, addon.title);
-    return true;
-  });
-  mods.busy = false;
-  if (ok) toast(`${addon.title} instalado${isActive(server) ? '. Reiniciá el server para usarlo.' : '.'}`);
-  await reloadServers();
-  await loadMods();
-}
-
-async function removeMod(item) {
-  const server = selected();
-  if (!server || mods.busy) return;
-  mods.busy = true;
-  renderMods();
-  await run(() => sharedCall(server, 'addons:remove', server.id, item.file));
-  mods.busy = false;
-  await reloadServers();
-  await loadMods();
-}
-
-// ---------- Backups ----------
-
-let backupList = [];
-let backupBusy = false;
-
-function formatSize(bytes) {
-  return bytes >= 1024 * 1024 * 1024 ? `${(bytes / 1024 / 1024 / 1024).toFixed(1)} GB` : `${Math.max(1, Math.round(bytes / 1024 / 1024))} MB`;
-}
-
-async function loadBackups() {
-  const server = selected();
-  if (!server) return;
-  const list = await run(() => api.call('backups:list', server.id));
-  if (state.selectedId !== server.id) return;
-  backupList = list || [];
-  renderBackups();
-}
-
-function renderBackups() {
-  const server = selected();
-  if (!server) return;
-  $('backup-auto').checked = server.autoBackup !== false;
-  $('backup-now').disabled = backupBusy;
-  $('backup-list').replaceChildren(
-    ...(backupList.length
-      ? backupList.map((backup) => {
-          const row = el('div', 'item');
-          row.append(
-            img(blockIcon('vanilla', backup.file), 'pixel avatar'),
-            el('span', 'item-name', new Date(backup.createdAt).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' })),
-          );
-          if (backup.auto) row.append(el('span', 'badge', 'Automático'));
-          row.append(el('span', 'muted small', formatSize(backup.size)));
-          const restore = el('button', 'btn', 'Restaurar');
-          restore.disabled = backupBusy;
-          restore.addEventListener('click', () => restoreBackup(backup));
-          row.append(restore);
-          return row;
-        })
-      : [emptyRow('Todavía no hay backups. Se hace uno solo cada vez que apagás el server.')]),
-  );
-}
-
-async function createBackup() {
-  const server = selected();
-  if (!server || backupBusy) return;
-  backupBusy = true;
-  $('backup-status').textContent = 'Guardando el mundo…';
-  renderBackups();
-  const ok = await run(async () => {
-    await api.call('backups:create', server.id);
-    return true;
-  });
-  backupBusy = false;
-  $('backup-status').textContent = ok ? 'Backup listo.' : '';
-  await loadBackups();
-}
-
-async function restoreBackup(backup) {
-  const server = selected();
-  if (!server || backupBusy) return;
-  if (isActive(server)) {
-    toast('Apagá el server antes de restaurar un backup.', true);
-    return;
-  }
-  const when = new Date(backup.createdAt).toLocaleString('es', { dateStyle: 'medium', timeStyle: 'short' });
-  const ok = await confirmDialog({
-    title: '¿Restaurar este backup?',
-    text: `El mundo vuelve a como estaba el ${when}. Antes, la app guarda el mundo actual como otro backup, así no perdés nada.${
-      server.shared ? ' Como el server es compartido, el mundo restaurado se sube para todos.' : ''
-    }`,
-    okLabel: 'Restaurar',
-  });
-  if (!ok) return;
-  backupBusy = true;
-  $('backup-status').textContent = 'Restaurando…';
-  renderBackups();
-  const done = await run(async () => {
-    await sharedCall(server, 'backups:restore', server.id, backup.file);
-    return true;
-  });
-  backupBusy = false;
-  $('backup-status').textContent = done ? 'Mundo restaurado.' : '';
-  await loadBackups();
-}
-
-// ---------- Jugadores ----------
-
-let people = { whitelistOn: false, players: [] };
-let peopleBusy = false;
-
-async function loadPeople() {
-  const server = selected();
-  if (!server) return;
-  const result = await run(() => api.call('players:get', server.id));
-  if (result && state.selectedId === server.id) {
-    people = result;
-    renderPeople();
-  }
-}
-
-function renderPeople() {
-  const server = selected();
-  if (!server) return;
-  const online = new Set(state.runner.serverId === server.id ? state.runner.players.map((n) => n.toLowerCase()) : []);
-  const elsewhere = hostedElsewhere(server);
-  const lock = $('people-lock');
-  lock.hidden = !elsewhere;
-  lock.textContent = elsewhere ? `${sharedStatus(server).host} tiene el server prendido. Los cambios acá se pueden hacer cuando lo apague.` : '';
-
-  $('wl-toggle').checked = people.whitelistOn;
-  $('wl-toggle').disabled = peopleBusy || elsewhere;
-
-  const list = $('wl-list');
-  if (!people.players.length) {
-    list.replaceChildren(
-      emptyRow(
-        people.whitelistOn
-          ? 'La lista está vacía: así no puede entrar nadie, ni vos. Agregá tu nombre y el de tus amigos.'
-          : 'Todavía no agregaste a nadie.',
-      ),
-    );
-  } else {
-    list.replaceChildren(
-      ...people.players.map((player) => {
-        const row = el('div', 'item');
-        row.append(img(face(player.name), 'pixel avatar'), el('span', 'item-name', player.name));
-        if (online.has(player.name.toLowerCase())) row.append(el('span', 'badge on', 'Jugando'));
-        if (player.admin) row.append(el('span', 'badge gold', 'Admin'));
-        if (people.whitelistOn && !player.listed) row.append(el('span', 'badge warn', 'No está en la lista'));
-
-        const admin = el('button', 'btn btn-ghost', player.admin ? 'Quitar admin' : 'Hacer admin');
-        admin.title = 'Los admins pueden usar todos los comandos del server.';
-        admin.disabled = peopleBusy || elsewhere;
-        admin.addEventListener('click', () => changePeople('players:setAdmin', player.name, !player.admin));
-        row.append(admin);
-
-        const list = el('button', 'btn btn-ghost', player.listed ? 'Quitar' : 'Agregar a la lista');
-        list.disabled = peopleBusy || elsewhere;
-        list.addEventListener('click', () => changePeople(player.listed ? 'players:remove' : 'players:add', player.name));
-        row.append(list);
-        return row;
-      }),
-    );
-  }
-
-  const healthOk = !server.releaseTime || Date.parse(server.releaseTime) >= Date.parse('2013-03-13T00:00:00Z');
-  $('health-row').hidden = !healthOk;
-  $('health-toggle').checked = Boolean(server.showHealth);
-  $('health-toggle').disabled = peopleBusy || elsewhere;
-
-  const button = $('skins-install');
-  $('skins-card').hidden = server.onlineMode && !server.skins;
-  if (server.type === 'vanilla') {
-    $('skins-text').textContent =
-      'En un server no premium las skins no se ven, porque el server no consulta a Mojang. Vanilla no acepta el plugin que lo arregla: para tener skins, usá Paper, Fabric, Forge o NeoForge, o dejá entrar solo cuentas premium.';
-    button.hidden = true;
-    $('skins-status').textContent = '';
-  } else {
-    $('skins-text').textContent =
-      'En un server no premium las skins no se ven, porque el server no consulta a Mojang. SkinsRestorer (gratis) las busca por el nombre de cada jugador, y con /skin cada uno puede elegir otra.';
-    button.hidden = server.skins;
-    button.disabled = peopleBusy || elsewhere;
-    $('skins-status').textContent = server.skins
-      ? isActive(server)
-        ? '✓ Instalado. Apagá y prendé el server para que se active.'
-        : '✓ Instalado.'
-      : '';
-  }
-}
-
-async function changePeople(action, ...args) {
-  const server = selected();
-  if (!server || peopleBusy) return false;
-  peopleBusy = true;
-  renderPeople();
-  const result = await run(() => sharedCall(server, action, server.id, ...args));
-  peopleBusy = false;
-  if (result) people = result;
-  renderPeople();
-  return Boolean(result);
-}
-
-async function installSkins() {
-  const server = selected();
-  if (!server || peopleBusy) return;
-  peopleBusy = true;
-  renderPeople();
-  $('skins-status').textContent = 'Descargando SkinsRestorer…';
-  const ok = await run(async () => {
-    await sharedCall(server, 'servers:installSkins', server.id);
-    return true;
-  });
-  peopleBusy = false;
-  if (ok) await reloadServers();
-  renderPeople();
-}
-
-// ---------- Servers compartidos ----------
-
-async function refreshShared(id) {
-  const server = state.servers.find((s) => s.id === id);
-  if (!server || !server.shared) return;
-  const status = await api.call('shared:status', id).catch(() => null);
-  if (status) state.shared[id] = status;
-}
-
-async function refreshAllShared() {
-  await Promise.all(state.servers.filter((s) => s.shared).map((s) => refreshShared(s.id)));
-  render();
-  if (currentTab() === 'people') renderPeople();
-}
-
-async function shareServer() {
-  const server = selected();
-  if (!server) return;
-  if (isActive(server)) {
-    toast('Apagá el server antes de compartirlo.', true);
-    return;
-  }
-  const includeTunnel = $('share-tunnel').checked;
-  const ok = await confirmDialog({
-    title: 'Compartir el server',
-    text:
-      'Elegí una carpeta vacía dentro de Google Drive, Dropbox, OneDrive o iCloud Drive. La app copia ahí el server. ' +
-      'Después compartí esa carpeta con tus amigos desde Google Drive (o la app que uses), y que ellos toquen "Unirme a uno compartido" en Bloque.',
-    okLabel: 'Elegir carpeta',
-    tone: 'green',
-  });
-  if (!ok) return;
-  busy('Copiando el server a la carpeta compartida…');
-  const result = await run(() => api.call('shared:share', server.id, { includeTunnel }));
-  busy(null);
-  if (!result) return;
-  toast('Server compartido. Ahora compartí la carpeta con tus amigos.');
-  await reloadServers();
-  await refreshShared(server.id);
-  fillSettings(selected());
-  render();
-}
-
-async function joinShared() {
-  busy('Bajando el server compartido…');
-  const meta = await run(() => api.call('shared:join'));
-  busy(null);
-  if (!meta) return;
-  await reloadServers();
-  await refreshShared(meta.id);
-  await selectServer(meta.id);
-  toast(`Te uniste a "${meta.name}". Ya lo podés prender cuando quieras.`);
-}
-
 // ---------- Selección ----------
 
 async function selectServer(id) {
-  if (state.selectedId !== id) {
-    mods = { installed: [], results: [], query: null, busy: false, searched: false };
-    backupList = [];
-  }
+  if (state.selectedId !== id) resetTabState();
   state.selectedId = id;
   const server = selected();
   if (server) {
-    fillSettings(server);
     const mine = state.runner.serverId === id;
     const snapshot = mine ? await run(() => api.call('server:state')) : null;
     resetConsole(snapshot ? snapshot.lines : []);
-    if (server.shared) refreshShared(id).then(render);
+    state.chat = (await run(() => api.call('chat:list', id))) || [];
+    state.chatUnread = 0;
+    $('chat-unread').hidden = true;
+    if (mine) {
+      const monitor = await run(() => api.call('monitor:snapshot'));
+      state.samples = monitor && monitor.serverId === id ? monitor.history : [];
+    } else {
+      state.samples = [];
+    }
   }
   showTab('console');
   render();
@@ -840,26 +694,6 @@ async function reloadServers() {
   if (!selected()) state.selectedId = state.servers.length ? state.servers[0].id : null;
 }
 
-// ---------- Diálogos ----------
-
-function confirmDialog({ title, text, okLabel, tone = 'red' }) {
-  return new Promise((resolve) => {
-    $('confirm-title').textContent = title;
-    $('confirm-text').textContent = text;
-    $('confirm-ok').textContent = okLabel;
-    $('confirm-ok').className = `mc-btn ${tone === 'green' ? 'mc-green' : 'mc-red'}`;
-    $('modal-confirm').hidden = false;
-    const close = (answer) => {
-      $('modal-confirm').hidden = true;
-      $('confirm-ok').onclick = null;
-      $('confirm-cancel').onclick = null;
-      resolve(answer);
-    };
-    $('confirm-ok').onclick = () => close(true);
-    $('confirm-cancel').onclick = () => close(false);
-  });
-}
-
 function askEula() {
   return new Promise((resolve) => {
     $('modal-eula').hidden = false;
@@ -873,6 +707,11 @@ function askEula() {
 }
 
 // ---------- Crear server ----------
+
+let createMode = 'blank';
+let createTemplate = 'survival';
+let modpackSource = 'modrinth';
+let modpackPick = null;
 
 function buildTypeCards() {
   $('type-grid').replaceChildren(
@@ -892,9 +731,38 @@ function buildTypeCards() {
       return card;
     }),
   );
+  $('template-grid').replaceChildren(
+    ...Object.entries(state.info.templates).map(([key, t], index) => {
+      const card = el('label', 'type-card');
+      const radio = el('input');
+      radio.type = 'radio';
+      radio.name = 'template';
+      radio.value = key;
+      radio.checked = index === 0;
+      radio.addEventListener('change', () => {
+        createTemplate = key;
+        setCreateType(t.type);
+      });
+      card.append(radio, img(blockIcon(t.type, key), 'pixel'), el('strong', '', t.label), el('span', 'muted small', t.text));
+      return card;
+    }),
+  );
 }
 
 const selectedType = () => document.querySelector('input[name="type"]:checked').value;
+
+function setCreateType(type) {
+  const radio = document.querySelector(`input[name="type"][value="${type}"]`);
+  if (radio && !radio.checked) {
+    radio.checked = true;
+    fillVersions();
+  }
+}
+
+async function loadVersions(type) {
+  if (!state.versions[type]) state.versions[type] = await api.call('versions:list', type);
+  return state.versions[type];
+}
 
 async function fillVersions() {
   const type = selectedType();
@@ -903,7 +771,7 @@ async function fillVersions() {
     select.replaceChildren(new Option('Cargando versiones…', ''));
     select.disabled = true;
     try {
-      state.versions[type] = await api.call('versions:list', type);
+      await loadVersions(type);
     } catch (err) {
       select.replaceChildren(new Option('No pude cargar las versiones', ''));
       showCreateError(`${err.message}. Revisá tu conexión a internet.`);
@@ -926,9 +794,28 @@ function showCreateError(message) {
 function setCreating(creating) {
   state.creating = creating;
   $('create-fields').hidden = creating;
+  $('create-modes').hidden = creating;
   $('create-progress').hidden = !creating;
   $('create-submit').disabled = creating;
   $('create-cancel').disabled = creating;
+}
+
+function setCreateMode(mode) {
+  createMode = mode;
+  setSegment($('create-modes'), 'mode', mode);
+  $('template-field').hidden = mode !== 'template';
+  $('modpack-field').hidden = mode !== 'modpack';
+  $('type-field').hidden = mode !== 'blank';
+  $('version-field').hidden = mode === 'modpack';
+  $('create-submit').textContent = mode === 'modpack' ? 'Instalar modpack' : 'Crear server';
+  if (mode === 'template') {
+    const t = state.info.templates[createTemplate];
+    if (t) setCreateType(t.type);
+  }
+  if (mode === 'modpack') {
+    setupRamSlider($('new-ram'), $('new-ram-value'), $('new-ram-hint'), Math.max(state.info.ram.recommendedMb, Math.min(6144, state.info.ram.maxMb)));
+    if (!$('modpack-results').childElementCount) searchModpacks();
+  }
 }
 
 function openCreate() {
@@ -937,9 +824,43 @@ function openCreate() {
   showCreateError('');
   setCreating(false);
   setupRamSlider($('new-ram'), $('new-ram-value'), $('new-ram-hint'), state.info.ram.recommendedMb);
+  modpackPick = null;
+  setCreateMode('blank');
   $('modal-create').hidden = false;
   $('new-name').focus();
   fillVersions();
+}
+
+async function searchModpacks() {
+  const list = $('modpack-results');
+  list.replaceChildren(emptyRow('Buscando…'));
+  try {
+    const results = await api.call('modpacks:search', modpackSource, $('modpack-query').value.trim());
+    modpackPick = null;
+    list.replaceChildren(
+      ...(results.length
+        ? results.map((pack) => {
+            const row = el('label', 'item pickable');
+            const radio = el('input');
+            radio.type = 'radio';
+            radio.name = 'modpack';
+            radio.addEventListener('change', () => {
+              modpackPick = pack;
+              if (!$('new-name').value.trim()) $('new-name').placeholder = pack.title;
+            });
+            const icon = el('img', 'addon-icon');
+            icon.alt = '';
+            if (pack.icon && /^https:\/\/(cdn\.modrinth\.com|media\.forgecdn\.net)\//.test(pack.icon)) icon.src = pack.icon;
+            const text = el('div', 'addon-text');
+            text.append(el('span', 'addon-title', pack.title), el('span', 'addon-desc', pack.description));
+            row.append(radio, icon, text, el('span', 'muted small', `${Math.round(pack.downloads / 1000).toLocaleString('es')} mil descargas`));
+            return row;
+          })
+        : [emptyRow('No encontré modpacks con ese nombre.')]),
+    );
+  } catch (err) {
+    list.replaceChildren(emptyRow(err.message));
+  }
 }
 
 const PROGRESS_LABELS = {
@@ -948,38 +869,84 @@ const PROGRESS_LABELS = {
   java: 'Descargando Java',
   install: 'Instalando el cargador de mods (puede tardar un par de minutos)…',
   tunnel: 'Descargando el túnel',
+  template: 'Aplicando la plantilla…',
+  modpack: 'Descargando el modpack',
+  'modpack-mods': 'Descargando los mods del modpack',
+  addons: 'Actualizando mods y plugins…',
+  backup: 'Haciendo un backup del mundo…',
+  'client-profile': 'Preparando tu Minecraft…',
+  'client-loader': 'Instalando el cargador de mods en tu juego (puede tardar)…',
+  'client-mods': 'Copiando los mods…',
 };
 
-function showProgress(progress) {
+function progressText(progress) {
   const label = PROGRESS_LABELS[progress.step] || 'Trabajando…';
-  const bar = $('progress-bar');
   if (progress.total) {
     const percent = Math.min(100, Math.round((progress.received / progress.total) * 100));
+    return { text: `${label.replace(/…$/, '')}… ${percent}%`, percent };
+  }
+  return { text: label.endsWith('…') ? label : `${label}…`, percent: null };
+}
+
+function showProgress(progress) {
+  const { text, percent } = progressText(progress);
+  const bar = $('progress-bar');
+  if (percent !== null) {
     bar.classList.remove('indeterminate');
     bar.style.width = `${percent}%`;
-    $('progress-label').textContent = `${label}… ${percent}%`;
   } else {
     bar.style.width = '';
     bar.classList.add('indeterminate');
-    $('progress-label').textContent = label.endsWith('…') ? label : `${label}…`;
   }
+  $('progress-label').textContent = text;
 }
 
 async function submitCreate(event) {
   event.preventDefault();
   if (state.creating) return;
+  const ramMb = Number($('new-ram').value);
+  const onlineMode = !$('new-offline').checked;
+  showCreateError('');
+  if (createMode === 'modpack') {
+    if (!modpackPick) {
+      showCreateError('Elegí un modpack de la lista.');
+      return;
+    }
+    setCreating(true);
+    $('progress-icon').src = blockIcon('forge', 'tipo');
+    showProgress({ step: 'resolve' });
+    try {
+      const result = await api.call('modpacks:install', modpackPick.source, {
+        project: modpackPick.id,
+        title: modpackPick.title,
+        name: $('new-name').value.trim() || modpackPick.title,
+        ramMb,
+        onlineMode,
+      });
+      $('modal-create').hidden = true;
+      await reloadServers();
+      await selectServer(result.meta.id);
+      if (result.blocked.length) toast(`Listo. Estos mods hay que bajarlos a mano de CurseForge: ${result.blocked.join(', ')}`, true);
+      else toast(`${modpackPick.title} instalado. Tus amigos usan "Preparar mi Minecraft" para tener los mismos mods.`);
+    } catch (err) {
+      showCreateError(err.message);
+    } finally {
+      setCreating(false);
+    }
+    return;
+  }
   const options = {
-    name: $('new-name').value.trim() || 'Mi server',
+    name: $('new-name').value.trim() || (createMode === 'template' ? state.info.templates[createTemplate].label : 'Mi server'),
     type: selectedType(),
     mcVersion: $('new-version').value,
-    ramMb: Number($('new-ram').value),
-    onlineMode: !$('new-offline').checked,
+    ramMb,
+    onlineMode,
+    template: createMode === 'template' ? createTemplate : null,
   };
   if (!options.mcVersion) {
     showCreateError('Elegí una versión de Minecraft.');
     return;
   }
-  showCreateError('');
   setCreating(true);
   $('progress-icon').src = blockIcon(options.type, 'tipo');
   showProgress({ step: 'resolve' });
@@ -988,6 +955,7 @@ async function submitCreate(event) {
     $('modal-create').hidden = true;
     await reloadServers();
     await selectServer(server.id);
+    if (server.warnings && server.warnings.length) toast(`Creado, con avisos: ${server.warnings.join(' · ')}`, true);
   } catch (err) {
     showCreateError(err.message);
   } finally {
@@ -1004,6 +972,11 @@ async function togglePower() {
     await run(() => api.call('server:stop'));
     return;
   }
+  if (hostedElsewhere(server)) return;
+  if (state.runner.serverId && state.runner.serverId !== server.id && isActive(state.servers.find((s) => s.id === state.runner.serverId))) {
+    toast('Ya hay otro server prendido. Apagalo primero.', true);
+    return;
+  }
   if (!server.eulaAccepted) {
     if (!(await askEula())) return;
     const updated = await run(() => api.call('servers:acceptEula', server.id));
@@ -1011,156 +984,100 @@ async function togglePower() {
     await reloadServers();
   }
   resetConsole([]);
+  state.samples = [];
+  state.chat = [];
   showTab('console');
   await run(() => api.call('server:start', server.id));
-  if (server.shared) refreshShared(server.id).then(render);
 }
 
-async function saveSettings() {
+async function copyAddress() {
   const server = selected();
-  if (!server) return;
-  const patch = {
-    name: $('set-name').value,
-    ramMb: Number($('set-ram').value),
-    onlineMode: !$('set-offline').checked,
-  };
-  const updated = await run(() => sharedCall(server, 'servers:update', server.id, patch));
-  if (!updated) return;
-  await reloadServers();
-  render();
-  $('settings-saved').textContent = isActive(server) ? 'Guardado. Se aplica cuando lo apagues y lo prendas de nuevo.' : 'Guardado.';
+  const info = server && addressFor(server, isRunningNow(server));
+  if (!info || !info.address) return;
+  await run(() => api.call('clipboard:copy', info.address));
+  toast('Dirección copiada');
 }
 
-async function deleteServer() {
-  const server = selected();
-  if (!server) return;
-  const ok = await confirmDialog({
-    title: `¿Borrar "${server.name}"?`,
-    text: server.shared
-      ? 'Se saca de esta compu. La carpeta compartida no se toca: tus amigos lo siguen teniendo y te podés volver a unir cuando quieras.'
-      : 'El server y su mundo van a la papelera. Los podés recuperar desde ahí mientras no la vacíes.',
-    okLabel: server.shared ? 'Sacar de esta compu' : 'Mover a la papelera',
-  });
-  if (!ok) return;
-  const done = await run(async () => {
-    await api.call('servers:delete', server.id);
-    return true;
-  });
-  if (!done) return;
-  await reloadServers();
-  await selectServer(state.selectedId);
-}
-
-async function unlinkTunnel() {
-  const ok = await confirmDialog({
-    title: '¿Desconectar el túnel?',
-    text: 'Tus amigos no van a poder entrar hasta que lo conectes otra vez. La dirección puede cambiar.',
-    okLabel: 'Desconectar',
-  });
-  if (ok) await run(() => api.call('tunnel:unlink'));
-}
-
-function bindEvents() {
+function bindAppEvents() {
   $('new-server').addEventListener('click', openCreate);
   $('empty-new').addEventListener('click', openCreate);
-  $('join-shared').addEventListener('click', joinShared);
-  $('empty-join').addEventListener('click', joinShared);
   $('create-cancel').addEventListener('click', () => {
     $('modal-create').hidden = true;
   });
   $('create-form').addEventListener('submit', submitCreate);
   $('new-snapshots').addEventListener('change', fillVersions);
+  segmented($('create-modes'), 'mode', setCreateMode);
+  segmented($('modpack-sources'), 'source', (source) => {
+    modpackSource = source;
+    searchModpacks();
+  });
+  $('modpack-search').addEventListener('click', searchModpacks);
+  $('modpack-query').addEventListener('keydown', (event) => {
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      searchModpacks();
+    }
+  });
 
   $('power').addEventListener('click', togglePower);
+  $('restart').addEventListener('click', () => run(() => api.call('server:restart')));
   document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => showTab(tab.dataset.tab)));
-
-  $('command-form').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const input = $('command-input');
-    const text = input.value.trim();
-    if (!text) return;
-    input.value = '';
-    await run(() => api.call('server:command', text));
+  $('stat-perf-card').addEventListener('click', () => {
+    if (isRunningNow(selected())) showTab('perf');
   });
+
+  $('command-form').addEventListener('submit', sendCommand);
+  $('command-input').addEventListener('keydown', onCommandKey);
+  $('command-input').addEventListener('input', (event) => {
+    suggestions = computeSuggestions(event.target.value);
+    suggestIndex = 0;
+    renderSuggestions();
+  });
+  $('command-input').addEventListener('blur', () => {
+    suggestions = [];
+    renderSuggestions();
+  });
+  segmented($('console-filters'), 'filter', (filter) => {
+    consoleFilter = filter;
+    applyConsoleFilter();
+  });
+  $('console-search').addEventListener('input', (event) => {
+    consoleSearch = event.target.value.trim().toLowerCase();
+    applyConsoleFilter();
+  });
+
+  $('chat-form').addEventListener('submit', sendChat);
 
   $('link-tunnel').addEventListener('click', () => run(() => api.call('tunnel:link')));
   $('reopen-claim').addEventListener('click', () => run(() => api.call('open:external', 'claim')));
   $('cancel-link').addEventListener('click', () => run(() => api.call('tunnel:cancelLink')));
-  $('unlink-tunnel').addEventListener('click', unlinkTunnel);
   $('retry-tunnel').addEventListener('click', () => run(() => api.call('tunnel:retry')));
   $('open-playit').addEventListener('click', () => run(() => api.call('open:external', 'playit')));
-  $('copy-address').addEventListener('click', async () => {
-    const server = selected();
-    const info = server && addressFor(server, isActive(server) && state.runner.status === 'running');
-    if (!info || !info.address) return;
-    await run(() => api.call('clipboard:copy', info.address));
-    toast('Dirección copiada');
+  $('copy-address').addEventListener('click', copyAddress);
+  $('copy-bedrock').addEventListener('click', async () => {
+    const text = $('bedrock-text').textContent;
+    if (!text) return;
+    await run(() => api.call('clipboard:copy', text));
+    toast('Dirección de Bedrock copiada. En el celular: Servidores → Agregar servidor, con la dirección y el puerto por separado.');
   });
-
-  $('wl-toggle').addEventListener('change', (event) => changePeople('players:setWhitelist', event.target.checked));
-  $('wl-form').addEventListener('submit', async (event) => {
-    event.preventDefault();
-    const input = $('wl-name');
-    const name = input.value.trim();
-    if (!name) return;
-    if (await changePeople('players:add', name)) input.value = '';
-  });
-  $('skins-install').addEventListener('click', installSkins);
-  $('health-toggle').addEventListener('change', async (event) => {
-    const on = event.target.checked;
-    if (await setFlags({ showHealth: on })) {
-      const server = selected();
-      toast(on ? (isActive(server) ? 'Listo: ya se ve la vida.' : 'Listo: se activa cuando prendas el server.') : 'Vida oculta.');
-    }
-    renderPeople();
-  });
-
-  $('mods-search').addEventListener('submit', (event) => {
-    event.preventDefault();
-    searchMods($('mods-query').value.trim());
-  });
-  $('mods-folder').addEventListener('click', () => {
-    const server = selected();
-    if (server) run(() => api.call('servers:openFolder', server.id, isPaper(server) ? 'plugins' : 'mods'));
-  });
-
-  $('backup-auto').addEventListener('change', (event) => setFlags({ autoBackup: event.target.checked }));
-  $('backup-now').addEventListener('click', createBackup);
-  $('backup-folder').addEventListener('click', () => run(() => api.call('backups:open', state.selectedId)));
-
-  $('save-settings').addEventListener('click', saveSettings);
-  $('share-server').addEventListener('click', shareServer);
-  $('open-folder').addEventListener('click', () => run(() => api.call('servers:openFolder', state.selectedId)));
-  $('delete-server').addEventListener('click', deleteServer);
   $('eula-read').addEventListener('click', () => run(() => api.call('open:external', 'eula')));
 
-  api.on('backups:changed', (event) => {
-    if (event.serverId !== state.selectedId) return;
-    if (event.status === 'failed') toast(`No se pudo hacer el backup automático: ${event.error}`, true);
-    if (currentTab() === 'backups') {
-      $('backup-status').textContent = event.status === 'working' ? 'Haciendo el backup automático…' : '';
-      if (event.status !== 'working') loadBackups();
-    }
-  });
-  api.on('shared:changed', async (event) => {
-    if (event.status === 'downloading') busy('Trayendo la última versión del mundo…');
-    if (event.status === 'ready') busy(null);
-    if (event.status === 'uploading') toast('Subiendo el mundo a la carpeta compartida…');
-    if (event.status === 'uploaded') toast('Mundo guardado en la carpeta compartida.');
-    if (event.status === 'failed') toast(event.error, true);
-    if (event.status === 'uploaded' || event.status === 'failed') {
-      await refreshShared(event.serverId);
-      render();
-    }
-  });
   api.on('runner:line', (line) => {
     if (state.runner.serverId === state.selectedId) appendLine(line);
   });
   api.on('runner:state', (runner) => {
+    const before = state.runner;
     state.runner = runner;
+    if (before.serverId === runner.serverId && before.status !== runner.status) {
+      if (runner.status === 'running') sounds.play('on');
+      if (runner.status === 'stopped' && before.status !== 'starting') sounds.play('off');
+      if (runner.status === 'crashed') sounds.play('bad');
+    }
     render();
     if (currentTab() === 'people') renderPeople();
     if (currentTab() === 'mods') renderMods();
+    if (currentTab() === 'perf') renderPerf();
+    if (currentTab() === 'world') renderWorldState();
   });
   api.on('tunnel:state', (tunnel) => {
     state.tunnel = tunnel;
@@ -1172,27 +1089,51 @@ function bindEvents() {
   });
   api.on('install:progress', (progress) => {
     if (state.creating) showProgress(progress);
+    else if (!$('busy').hidden) {
+      const { text } = progressText(progress);
+      $('busy-text').textContent = text;
+    }
+  });
+  api.on('chat:message', onChatMessage);
+  api.on('sound', (name) => sounds.play(name));
+  api.on('monitor:sample', (sample) => {
+    if (state.runner.serverId !== state.selectedId) return;
+    state.samples.push(sample);
+    if (state.samples.length > 120) state.samples.shift();
+    renderStats(selected(), { running: isRunningNow(selected()), elsewhere: false });
+    if (currentTab() === 'perf') renderPerf();
+  });
+  api.on('pregen:state', (pregen) => {
+    state.pregen = pregen;
+    if (currentTab() === 'world') renderPregen();
+  });
+  api.on('shared:statuses', (statuses) => {
+    state.shared = statuses;
+    render();
+    if (currentTab() === 'people') renderPeople();
+  });
+  api.on('select:server', (id) => selectServer(id));
+  api.on('update:state', (update) => {
+    state.update = update;
+    renderSidebar();
+  });
+  api.on('backups:changed', (event) => {
+    if (event.serverId !== state.selectedId) return;
+    if (event.status === 'failed') toast(`No se pudo hacer el backup automático: ${event.error}`, true);
+    if (currentTab() === 'backups') {
+      $('backup-status').textContent = event.status === 'working' ? 'Haciendo el backup automático…' : '';
+      if (event.status !== 'working') loadBackups();
+    }
+  });
+  api.on('shared:changed', async (event) => {
+    if (event.status === 'downloading') busy('Trayendo la última versión del mundo…', event);
+    if (event.status === 'ready') busy(null);
+    if (event.status === 'uploading' && !event.total) toast('Subiendo a la carpeta compartida lo que cambió del mundo…');
+    if (event.status === 'uploaded') toast('Mundo guardado en la carpeta compartida.');
+    if (event.status === 'failed') toast(event.error, true);
+    if (event.status === 'uploaded' || event.status === 'failed') {
+      state.shared = (await run(() => api.call('shared:statuses'))) || state.shared;
+      render();
+    }
   });
 }
-
-async function init() {
-  state.info = await api.call('app:info');
-  document.body.classList.add(`platform-${state.info.platform}`);
-  $('brand-icon').src = blockIcon('vanilla', 'bloque');
-  $('empty-blocks').replaceChildren(...TYPE_INFO.map((t) => img(blockIcon(t.type, 'portada'), 'pixel')));
-  buildTypeCards();
-  bindEvents();
-  const snapshot = await api.call('server:state');
-  state.runner = { serverId: snapshot.serverId, status: snapshot.status, players: snapshot.players };
-  state.tunnel = await api.call('tunnel:state');
-  await reloadServers();
-  if (state.runner.serverId && state.servers.some((s) => s.id === state.runner.serverId)) {
-    state.selectedId = state.runner.serverId;
-  }
-  await selectServer(state.selectedId);
-  refreshAllShared();
-  // Revisa cada tanto quién tiene prendidos los servers compartidos.
-  setInterval(refreshAllShared, SHARED_POLL_MS);
-}
-
-init().catch((err) => toast(err.message, true));

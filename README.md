@@ -14,11 +14,29 @@ App de escritorio para crear y hostear servers de Minecraft (Java Edition) y jug
 - Pestaña **Plugins / Mods**: busca e instala gratis desde Modrinth lo que sea compatible con la versión del server, con sus dependencias.
 - Pestaña **Backups**: un backup del mundo cada vez que se apaga el server (guarda los últimos 10), backups a mano y restauración (antes de restaurar guarda el mundo actual).
 
+### Novedades de la 0.3
+
+- **Mundo**: dificultad, modo de juego, PvP, jugadores máximos, semilla, distancia de visión y reglas (mantener inventario, ciclo de día…) con botones. Varios mundos por server, importar un mundo de un jugador (de tu Minecraft, una carpeta o un .zip), exportarlo para jugarlo solo, pregenerar con Chunky, mapa 3D con BlueMap y cambio de versión de Minecraft con backup y aviso de mods incompatibles.
+- **Automático**: se vuelve a prender si se cae (hasta 3 veces seguidas), reinicio cada X horas con aviso en el chat, apagado si no hay nadie.
+- **Rendimiento**: TPS, memoria y procesador en vivo con gráfico, detector de lag que explica la causa y botón para optimizar según la compu.
+- **Amigos**: chat del server dentro de la app, avisos en la compu cuando alguien entra o un amigo prende el compartido, invitación con código, roles (admin, constructor, jugador, visitante), estadísticas y ranking, jugadores de Bedrock con Geyser + Floodgate, "Preparar mi Minecraft" (perfil en el launcher con la misma versión, cargador y mods) y avisos a Discord.
+- **Mods**: plantillas, modpacks de Modrinth (y CurseForge con clave gratis de su API), datapacks, pack de texturas del server y "Actualizar todo".
+- **Compartidos**: se sube y se baja solo lo que cambió (formato 2), con historial de las últimas 15 versiones para volver atrás. Los compartidos viejos (formato 1) se leen igual y pasan solos al formato nuevo la primera vez que se suben. Ojo: después de eso, los amigos necesitan Bloque 0.3 o más nueva.
+- **La app**: ícono propio, instalador de verdad para Windows, menú en la barra de Mac / bandeja de Windows, sonidos, temas Overworld / Nether / End, consola con autocompletar (Tab), historial (↑), filtros y búsqueda, atajos de teclado (⌘/), asistente de primer uso, historial de actividad, botón Diagnosticar, pantalla de espacio en disco y actualizaciones automáticas entre amigos.
+
+### Actualizaciones entre amigos
+
+Cada Bloque con "Pasarle mi versión de Bloque a mis amigos" activado deja una copia de sí mismo en `bloque-app/` dentro de cada carpeta compartida, y los demás la encuentran ahí y se actualizan. Para publicar a mano las versiones recién armadas (Mac y Windows a la vez):
+
+```bash
+npm run publish-update -- "/ruta/a/la/carpeta/compartida"
+```
+
 ## Usarla
 
-- **Mac con Apple Silicon (M1 en adelante):** `dist/Bloque-0.2.0-arm64.dmg`
-- **Mac con Intel:** `dist/Bloque-0.2.0.dmg`
-- **Windows (64 bits):** descomprimir `dist/Bloque-0.2.0-win.zip` y abrir `Bloque.exe`
+- **Mac con Apple Silicon (M1 en adelante):** `dist/Bloque-0.3.0-arm64.dmg`
+- **Mac con Intel:** `dist/Bloque-0.3.0.dmg`
+- **Windows (64 bits):** `dist/Bloque-0.3.0-instalador.exe` (o el `.zip` si no querés instalar)
 
 La app no está firmada con un certificado pago, así que el sistema muestra una advertencia la primera vez:
 
@@ -38,7 +56,9 @@ npm test
 
 `npm test` crea un server de cada tipo en una carpeta temporal y verifica que arranque hasta el pedido de EULA. Se le puede pasar tipo y versión: `node scripts/smoke-test.js vanilla 1.8.9`.
 
-Para generar los instaladores: `npm run dist:mac` y `npm run dist:win`.
+Para generar los instaladores: `npm run dist:mac` y `npm run dist:win`. El ícono se dibuja con `npm run icons`.
+
+Para probar sin tocar tus servers de verdad: `BLOQUE_DATA_DIR=/tmp/bloque-prueba npm start`.
 
 Si `npm start` dice que Electron no se instaló bien, borrar `node_modules/electron/dist` y descomprimir a mano el zip de `~/Library/Caches/electron` en esa carpeta (pasa con versiones muy nuevas de Node).
 

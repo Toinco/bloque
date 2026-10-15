@@ -64,7 +64,17 @@ class Tunnel extends EventEmitter {
     this.binDir = binDir;
     this.proc = null;
     this.claim = null;
-    this.info = { linked: false, status: 'off', address: null, publicPort: null, claimUrl: null, error: null, dashboardUrl: DASHBOARD_URL };
+    this.info = {
+      linked: false,
+      status: 'off',
+      address: null,
+      publicPort: null,
+      bedrockAddress: null,
+      bedrockPort: null,
+      claimUrl: null,
+      error: null,
+      dashboardUrl: DASHBOARD_URL,
+    };
   }
 
   state() {
@@ -191,33 +201,36 @@ class Tunnel extends EventEmitter {
 
   // Busca el túnel de Minecraft de esta app en la cuenta, o lo crea, y se
   // asegura de que apunte al puerto del server. Devuelve la dirección pública.
-  async ensureTunnel(secret, port) {
+  // kind 'java' es el juego de compu (TCP); 'bedrock', el de celular y consola (UDP).
+  async ensureTunnel(secret, port, kind = 'java') {
+    const type = kind === 'bedrock' ? 'minecraft-bedrock' : 'minecraft-java';
     let created = false;
     for (let attempt = 0; attempt < 20; attempt++) {
       const data = await api('/agents/rundata', {}, secret);
-      const tunnel = (data.tunnels || []).find((t) => t.tunnel_type === 'minecraft-java');
+      const tunnel = (data.tunnels || []).find((t) => t.tunnel_type === type);
       if (tunnel) {
         if (tunnel.local_port !== port || tunnel.disabled) {
           await api('/tunnels/update', { tunnel_id: tunnel.id, local_ip: '127.0.0.1', local_port: port, agent_id: data.agent_id, enabled: true }, secret);
         }
         return { address: tunnel.custom_domain || tunnel.assigned_domain, publicPort: tunnel.port && tunnel.port.from };
       }
-      const pending = (data.pending || []).some((t) => t.tunnel_type === 'minecraft-java');
+      const pending = (data.pending || []).some((t) => t.tunnel_type === type);
       // Se crea una sola vez: playit tarda unos segundos en listar el túnel nuevo.
-      if (!pending && !created) created = await this.createTunnel(secret, data.agent_id, port, attempt);
+      if (!pending && !created) created = await this.createTunnel(secret, data.agent_id, port, attempt, kind);
       await sleep(2000);
     }
     throw new Error('playit está tardando en asignar la dirección. Probá de nuevo en un minuto.');
   }
 
-  async createTunnel(secret, agentId, port, attempt) {
+  async createTunnel(secret, agentId, port, attempt, kind = 'java') {
+    const bedrock = kind === 'bedrock';
     try {
       await api(
         '/tunnels/create',
         {
-          name: 'Minecraft (Bloque)',
-          tunnel_type: 'minecraft-java',
-          port_type: 'tcp',
+          name: bedrock ? 'Minecraft Bedrock (Bloque)' : 'Minecraft (Bloque)',
+          tunnel_type: bedrock ? 'minecraft-bedrock' : 'minecraft-java',
+          port_type: bedrock ? 'udp' : 'tcp',
           port_count: 1,
           origin: { type: 'agent', data: { agent_id: agentId, local_ip: '127.0.0.1', local_port: port } },
           enabled: true,
@@ -237,7 +250,7 @@ class Tunnel extends EventEmitter {
 
   // sharedSecret: la clave del túnel de un server compartido. Así la dirección
   // es la misma lo prenda quien lo prenda.
-  async start(port, onProgress, { sharedSecret } = {}) {
+  async start(port, onProgress, { sharedSecret, bedrockPort } = {}) {
     if (this.proc) return this.state();
     const secret = sharedSecret || (await this.secret());
     if (!secret) throw new Error('Primero hay que conectar el túnel con tu cuenta de playit.');
@@ -260,6 +273,14 @@ class Tunnel extends EventEmitter {
       const { address, publicPort } = await this.ensureTunnel(secret, port);
       if (!this.proc) throw new Error(this.info.error || 'El túnel se cerró al arrancar.');
       this.update({ status: 'online', address, publicPort, error: null });
+      // Bedrock va aparte: si falla, el de compu sigue andando.
+      if (bedrockPort) {
+        this.ensureTunnel(secret, bedrockPort, 'bedrock')
+          .then((b) => this.update({ bedrockAddress: b.address, bedrockPort: b.publicPort }))
+          .catch((err) => this.update({ bedrockAddress: null, bedrockError: CREATE_ERRORS[err.code] || err.message }));
+      } else {
+        this.update({ bedrockAddress: null, bedrockPort: null });
+      }
     } catch (err) {
       await this.stop();
       let message = CREATE_ERRORS[err.code] || err.message;

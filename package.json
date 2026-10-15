@@ -1,7 +1,7 @@
 {
   "name": "bloque-server",
   "productName": "Bloque",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "description": "Crea y hostea servers de Minecraft para jugar con amigos",
   "main": "src/main/main.js",
   "private": true,
@@ -9,7 +9,9 @@
     "start": "electron .",
     "test": "node scripts/smoke-test.js",
     "dist:mac": "electron-builder --mac",
-    "dist:win": "electron-builder --win"
+    "dist:win": "electron-builder --win",
+    "icons": "node scripts/make-icons.js",
+    "publish-update": "node scripts/publish-update.js"
   },
   "devDependencies": {
     "electron": "^38.0.0",
@@ -40,10 +42,17 @@
       ],
       "category": "public.app-category.games",
       "identity": "-",
-      "hardenedRuntime": false
+      "hardenedRuntime": false,
+      "icon": "build/icon.icns"
     },
     "win": {
       "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
         {
           "target": "zip",
           "arch": [
@@ -51,10 +60,24 @@
           ]
         }
       ],
-      "signAndEditExecutable": false
+      "icon": "build/icon.ico",
+      "signExecutable": false
     },
     "directories": {
-      "output": "dist"
+      "output": "dist",
+      "buildResources": "build"
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Bloque",
+      "installerIcon": "build/icon.ico",
+      "uninstallerIcon": "build/icon.ico",
+      "runAfterFinish": true,
+      "artifactName": "Bloque-${version}-instalador.${ext}"
     }
   },
   "allowScripts": {

@@ -8,6 +8,7 @@ const { downloadFile } = require('./download');
 const { JAR_FILE } = require('./servers');
 
 const MAX_LOG_LINES = 2000;
+let quietCounter = 0;
 const STOP_TIMEOUT_MS = 30000;
 
 // Parámetros de recolección de basura recomendados para servers de Minecraft
@@ -65,6 +66,22 @@ function launchArgs(meta) {
   return ['-jar', launch.jar || JAR_FILE, 'nogui'];
 }
 
+// Parámetros de Java propios de cada server (por ejemplo, los que pone la
+// optimización automática). Solo se aceptan opciones -X y -D.
+function extraJavaArgs(meta) {
+  return (Array.isArray(meta.javaArgs) ? meta.javaArgs : []).filter((a) => /^-(X|D)[\w.:+=-]+$/.test(a));
+}
+
+// Mensajes de chat de los jugadores, con o sin la marca "[Not Secure]" de las
+// versiones nuevas cuando el server no verifica los mensajes.
+function parseChat(text) {
+  const match = /\]:? (?:\[Not Secure\] )?<([A-Za-z0-9_.]{1,17})> (.*)$/.exec(text);
+  if (match) return { name: match[1], text: match[2], at: new Date().toISOString() };
+  const server = /\]:? \[(Server|Rcon)\] (.*)$/.exec(text);
+  if (server) return { name: null, text: server[2], at: new Date().toISOString() };
+  return null;
+}
+
 function portIsFree(port) {
   return new Promise((resolve) => {
     const probe = net.createServer();
@@ -86,10 +103,18 @@ class ServerRunner extends EventEmitter {
     this.lines = [];
     this.players = new Set();
     this.stopTimer = null;
+    this.startedAt = null;
+    // Líneas que el server escribe como respuesta a comandos que manda la app
+    // por su cuenta (por ejemplo, para medir el rendimiento): no se muestran.
+    this.quiet = [];
   }
 
   state() {
-    return { serverId: this.serverId, status: this.status, players: [...this.players].sort() };
+    return { serverId: this.serverId, status: this.status, players: [...this.players].sort(), startedAt: this.startedAt };
+  }
+
+  pid() {
+    return this.proc ? this.proc.pid : null;
   }
 
   setStatus(status) {
@@ -118,6 +143,8 @@ class ServerRunner extends EventEmitter {
     this.serverId = id;
     this.lines = [];
     this.players.clear();
+    this.quiet = [];
+    this.startedAt = new Date().toISOString();
     this.setStatus('starting');
 
     try {
@@ -127,6 +154,7 @@ class ServerRunner extends EventEmitter {
         `-Xms${startMb}M`,
         `-Xmx${meta.ramMb}M`,
         ...(meta.javaMajor >= 11 ? GC_FLAGS : ['-XX:+UseG1GC']),
+        ...extraJavaArgs(meta),
         ...(await log4jArgs(meta, dir)),
         '-Dfile.encoding=UTF-8',
         ...launchArgs(meta),
@@ -135,6 +163,7 @@ class ServerRunner extends EventEmitter {
       this.proc = spawn(java, args, { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (err) {
       this.serverId = null;
+      this.startedAt = null;
       this.setStatus('stopped');
       throw err;
     }
@@ -168,6 +197,7 @@ class ServerRunner extends EventEmitter {
       clearTimeout(this.stopTimer);
       this.proc = null;
       this.players.clear();
+      this.quiet = [];
       const crashed = !stopRequested && code !== 0;
       this.pushLine(
         crashed ? `El server se cerró solo (código ${code}). Revisá los mensajes de arriba.` : 'Server apagado.',
@@ -178,6 +208,11 @@ class ServerRunner extends EventEmitter {
   }
 
   handleLine(text, kind) {
+    const quiet = this.takeQuiet(text);
+    if (quiet) {
+      this.emit('quiet', { text, tag: quiet.tag });
+      return;
+    }
     this.pushLine(text, kind);
     if (this.status === 'starting' && /Done \(\d/.test(text)) {
       this.setStatus('running');
@@ -187,7 +222,49 @@ class ServerRunner extends EventEmitter {
     const left = /\]:? ([^\s<>[\]]+) left the game$/.exec(text);
     if (joined) this.players.add(joined[1]);
     else if (left) this.players.delete(left[1]);
-    if (joined || left) this.emit('state', this.state());
+    if (joined || left) {
+      this.emit('state', this.state());
+      this.emit(joined ? 'join' : 'leave', (joined || left)[1]);
+      return;
+    }
+    const chat = parseChat(text);
+    if (chat) this.emit('chat', chat);
+  }
+
+  // Busca si la línea es la respuesta a un comando silencioso.
+  takeQuiet(text) {
+    const now = Date.now();
+    this.quiet = this.quiet.filter((q) => q.until > now);
+    const index = this.quiet.findIndex((q) => q.pattern.test(text));
+    if (index === -1) return null;
+    const [entry] = this.quiet.splice(index, 1);
+    if (entry.lines > 1) this.quiet.push({ ...entry, lines: entry.lines - 1 });
+    return entry;
+  }
+
+  // Manda un comando sin mostrarlo en la consola, y esconde las respuestas que
+  // coinciden con el patrón. Devuelve las líneas de respuesta.
+  quietCommand(command, pattern, { lines = 1, timeoutMs = 4000 } = {}) {
+    if (!this.proc || this.status !== 'running') return Promise.resolve([]);
+    const tag = `q${++quietCounter}`;
+    const collected = [];
+    return new Promise((resolve) => {
+      const entry = { pattern, lines, until: Date.now() + timeoutMs, tag };
+      const onQuiet = (line) => {
+        if (line.tag !== tag || !pattern.test(line.text)) return;
+        collected.push(line.text);
+        if (collected.length >= lines) finish();
+      };
+      const finish = () => {
+        clearTimeout(timer);
+        this.off('quiet', onQuiet);
+        resolve(collected);
+      };
+      const timer = setTimeout(finish, timeoutMs);
+      this.on('quiet', onQuiet);
+      this.quiet.push(entry);
+      this.proc.stdin.write(`${String(command).replace(/[\r\n]+/g, ' ')}\n`);
+    });
   }
 
   // Espera a que el server escriba una línea que coincida (por ejemplo, la
@@ -218,11 +295,11 @@ class ServerRunner extends EventEmitter {
     });
   }
 
-  sendCommand(command) {
+  sendCommand(command, { echo = true } = {}) {
     if (!this.proc) throw new Error('El server no está prendido.');
     const clean = String(command).replace(/[\r\n]+/g, ' ').replace(/^\//, '').trim();
     if (!clean) return;
-    this.pushLine(`> ${clean}`, 'in');
+    if (echo) this.pushLine(`> ${clean}`, 'in');
     this.proc.stdin.write(`${clean}\n`);
   }
 
@@ -241,4 +318,4 @@ class ServerRunner extends EventEmitter {
   }
 }
 
-module.exports = { ServerRunner, launchArgs };
+module.exports = { ServerRunner, launchArgs, parseChat, portIsFree };
