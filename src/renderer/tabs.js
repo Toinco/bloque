@@ -52,7 +52,11 @@ function renderPeople() {
     list.replaceChildren(
       ...people.players.map((player) => {
         const row = el('div', 'item');
-        row.append(img(face(player.name), 'pixel avatar'), el('span', 'item-name', player.name));
+        const link = el('button', 'item-name link-btn player-link', player.name);
+        link.type = 'button';
+        link.dataset.name = player.name;
+        link.title = 'Ver perfil, logros y moderación';
+        row.append(img(face(player.name), 'pixel avatar'), link);
         if (online.has(player.name.toLowerCase())) row.append(el('span', 'badge on', 'Jugando'));
         if (player.name.startsWith('.')) row.append(el('span', 'badge', 'Bedrock'));
         if (people.whitelistOn && !player.listed) row.append(el('span', 'badge warn', 'No está en la lista'));
@@ -206,6 +210,7 @@ async function loadWorld() {
   worldInfo = { settings, worlds: worldsList || [], saves: saves || [], map };
   fillWorldSettings();
   renderWorldState();
+  renderWorldExtras();
   fillVersionSelect();
 }
 
@@ -523,13 +528,30 @@ async function loadMods() {
   $('kind-addon').hidden = vanilla;
   $('mods-vanilla').hidden = !vanilla || mods.kind !== 'addon';
   let installed = [];
+  mods.disabled = [];
   if (mods.kind === 'addon') installed = (await run(() => api.call('addons:list', server.id))) || [];
   if (mods.kind === 'datapack') installed = ((await run(() => api.call('datapacks:list', server.id))) || []).map((file) => ({ file, title: file.replace(/\.zip$/i, '') }));
   if (mods.kind === 'resourcepack') installed = server.resourcePack ? [{ file: server.resourcePack.id, title: server.resourcePack.title }] : [];
   if (state.selectedId !== server.id) return;
   mods.installed = installed;
   renderMods();
+  if (mods.kind === 'addon') loadModProfiles();
+  else $('modprofiles-row').hidden = true;
+  $('mods-check-results').replaceChildren();
   if (!mods.searched) searchMods('');
+}
+
+// Activa o desactiva un mod sin borrarlo.
+async function toggleMod(file, on) {
+  const server = selected();
+  if (!server || mods.busy) return;
+  if (isActive(server)) return toast(`Apagá el server para ${on ? 'activar' : 'desactivar'} mods.`, true);
+  mods.busy = true;
+  renderMods();
+  await run(() => sharedCall(server, 'mods:setEnabled', server.id, file, on));
+  mods.busy = false;
+  await reloadServers();
+  await loadMods();
 }
 
 const KIND_WORDS = {
@@ -565,6 +587,13 @@ function renderMods() {
       ? mods.installed.map((item) => {
           const row = el('div', 'item');
           row.append(img(blockIcon(server.type, item.file), 'pixel avatar'), el('span', 'item-name', item.title));
+          if (mods.kind === 'addon') {
+            const off = el('button', 'btn btn-ghost', 'Desactivar');
+            off.disabled = mods.busy;
+            off.title = 'El server no lo carga, pero no se borra';
+            off.addEventListener('click', () => toggleMod(item.file, false));
+            row.append(off);
+          }
           const remove = el('button', 'btn btn-ghost', 'Quitar');
           remove.disabled = mods.busy;
           remove.addEventListener('click', () => removeMod(item));
@@ -572,6 +601,17 @@ function renderMods() {
           return row;
         })
       : [emptyRow(mods.kind === 'resourcepack' ? 'Sin pack de texturas: cada uno juega con las suyas.' : `Todavía no hay ${word} instalados.`)]),
+    ...(mods.kind === 'addon' && mods.disabled && mods.disabled.length
+      ? mods.disabled.map((file) => {
+          const row = el('div', 'item disabled-item');
+          row.append(img(blockIcon(server.type, file), 'pixel avatar'), el('span', 'item-name', file.replace(/\.jar$/i, '')), el('span', 'badge', 'Desactivado'));
+          const on = el('button', 'btn', 'Activar');
+          on.disabled = mods.busy;
+          on.addEventListener('click', () => toggleMod(file, true));
+          row.append(on);
+          return row;
+        })
+      : []),
   );
 
   if (mods.results === null) {
@@ -801,16 +841,46 @@ function renderBackups() {
           const row = el('div', 'item');
           row.append(img(blockIcon('vanilla', backup.file), 'pixel avatar'), el('span', 'item-name', dateTime(backup.createdAt)));
           if (backup.auto) row.append(el('span', 'badge', 'Automático'));
-          if (/antes-de/.test(backup.file)) row.append(el('span', 'badge gold', backup.file.includes('version') ? 'Antes de cambiar versión' : backup.file.includes('importar') ? 'Antes de importar' : 'Antes de restaurar'));
-          row.append(el('span', 'muted small', formatSize(backup.size)));
+          const label = backupLabel(backup.file);
+          if (label) row.append(el('span', 'badge gold', label));
+          row.append(el('span', 'muted small', backup.incremental ? `${formatSize(backup.size)} · agregó ${formatSize(backup.added || 0)}` : formatSize(backup.size)));
           const restore = el('button', 'btn', 'Restaurar');
           restore.disabled = backupBusy;
           restore.addEventListener('click', () => restoreBackup(backup));
           row.append(restore);
+          if (!backup.auto) {
+            const del = el('button', 'btn btn-ghost', 'Borrar');
+            del.disabled = backupBusy;
+            del.addEventListener('click', () => removeBackup(backup));
+            row.append(del);
+          }
           return row;
         })
       : [emptyRow('Todavía no hay backups. Se hace uno solo cada vez que apagás el server.')]),
   );
+  renderTimeline();
+}
+
+const BACKUP_LABELS = {
+  'cambiar-version': 'Antes de cambiar versión',
+  importar: 'Antes de importar',
+  restaurar: 'Antes de restaurar',
+  'aplicar-prueba': 'Antes de aplicar la prueba',
+  'reiniciar-end': 'Antes de reiniciar el End',
+  'reiniciar-nether': 'Antes de reiniciar el Nether',
+  'borrar-chunks': 'Antes de achicar el mundo',
+};
+
+function backupLabel(file) {
+  const m = /antes-de-([a-z-]+?)(?:-\d+)?\.(json|zip)$/.exec(file);
+  return m ? BACKUP_LABELS[m[1]] || 'Antes de un cambio' : null;
+}
+
+async function removeBackup(backup) {
+  const server = selected();
+  const ok = await confirmDialog({ title: '¿Borrar este backup?', text: `El backup del ${dateTime(backup.createdAt)} se borra para siempre.`, okLabel: 'Borrar' });
+  if (!ok) return;
+  if (await run(async () => (await api.call('backups:remove', server.id, backup.file), true))) await loadBackups();
 }
 
 async function createBackup() {

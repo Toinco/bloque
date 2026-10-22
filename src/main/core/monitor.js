@@ -3,6 +3,8 @@ const { execFile } = require('child_process');
 const { promisify } = require('util');
 const { EventEmitter } = require('events');
 
+const { isPaperLike } = require('./versions');
+
 const execFileAsync = promisify(execFile);
 
 const SAMPLE_MS = 5000;
@@ -15,11 +17,12 @@ const EXECUTE_SINCE = Date.parse('2018-07-18T00:00:00Z');
 
 const released = (meta) => (meta.releaseTime ? Date.parse(meta.releaseTime) : Infinity);
 
-// Cómo se pregunta el rendimiento (TPS = ticks por segundo; 20 es perfecto)
-// según el tipo de server.
+// Cómo se pregunta el rendimiento según el tipo de server. Devuelve TPS (ticks
+// por segundo; 20 es perfecto) y, si se puede, MSPT (milisegundos que tarda
+// cada tick; menos de 50 alcanza para 20 TPS, y cuanto menos, más margen).
 function tpsProbe(meta) {
-  if (meta.type === 'paper') {
-    return { command: 'tps', pattern: /TPS from last/i, lines: 1, parse: (lines) => firstNumberAfterColon(lines[0]) };
+  if (isPaperLike(meta)) {
+    return { command: 'tps', pattern: /TPS from last/i, lines: 1, parse: (lines) => ({ tps: firstNumberAfterColon(lines[0]), mspt: null }) };
   }
   if (meta.type === 'forge' || meta.type === 'neoforge') {
     return {
@@ -28,8 +31,9 @@ function tpsProbe(meta) {
       lines: 6,
       parse: (lines) => {
         const overall = lines.find((l) => /Overall/i.test(l)) || lines[lines.length - 1];
-        const match = overall && /Mean TPS: ([\d.]+)/i.exec(overall);
-        return match ? Number(match[1]) : null;
+        const tps = overall && /Mean TPS: ([\d.]+)/i.exec(overall);
+        const mspt = overall && /Mean tick time: ([\d.]+)/i.exec(overall);
+        return { tps: tps ? Number(tps[1]) : null, mspt: mspt ? Number(mspt[1]) : null };
       },
     };
   }
@@ -42,12 +46,28 @@ function tpsProbe(meta) {
         const avg = lines.map((l) => /Average time per tick: ([\d.]+)\s*ms/i.exec(l)).find(Boolean);
         const target = lines.map((l) => /tick rate: ([\d.]+)/i.exec(l)).find(Boolean);
         const rate = target ? Number(target[1]) : 20;
-        if (!avg) return null;
-        return Math.min(rate, 1000 / Math.max(Number(avg[1]), 0.001));
+        if (!avg) return { tps: null, mspt: null };
+        const mspt = Number(avg[1]);
+        return { tps: Math.min(rate, 1000 / Math.max(mspt, 0.001)), mspt };
       },
     };
   }
   return null;
+}
+
+// Paper informa los milisegundos por tick con otro comando.
+function msptProbe(meta) {
+  if (!isPaperLike(meta) || meta.type === 'folia') return null;
+  return {
+    command: 'mspt',
+    pattern: /Server tick times|[\d.]+\/[\d.]+\/[\d.]+,/i,
+    lines: 2,
+    parse: (lines) => {
+      const line = lines.map((l) => l.replace(/§./g, '')).find((l) => /[\d.]+\/[\d.]+\/[\d.]+/.test(l));
+      const match = line && /([\d.]+)\/[\d.]+\/[\d.]+/.exec(line);
+      return match ? Number(match[1]) : null;
+    },
+  };
 }
 
 function firstNumberAfterColon(line) {
@@ -138,17 +158,27 @@ class Monitor extends EventEmitter {
     this.tick++;
     const proc = await this.sampler.sample(this.runner.pid());
     let tps = null;
+    let mspt = null;
+    const last = this.history[this.history.length - 1];
     const probe = tpsProbe(this.meta);
     // El TPS se pregunta cada 10 segundos para no llenar el server de comandos.
     if (probe && this.tick % 2 === 0) {
       const lines = await this.runner.quietCommand(probe.command, probe.pattern, { lines: probe.lines, timeoutMs: 2500 });
-      if (lines.length) tps = probe.parse(lines);
-    } else if (this.history.length) {
-      tps = this.history[this.history.length - 1].tps;
+      if (lines.length) ({ tps, mspt } = probe.parse(lines));
+    } else if (last) {
+      ({ tps, mspt } = last);
+    }
+    const extra = msptProbe(this.meta);
+    if (extra && this.tick % 2 === 1) {
+      const lines = await this.runner.quietCommand(extra.command, extra.pattern, { lines: extra.lines, timeoutMs: 2500 });
+      if (lines.length) mspt = extra.parse(lines);
+    } else if (extra && last) {
+      mspt = last.mspt;
     }
     const sample = {
       at: Date.now(),
-      tps: tps === null || Number.isNaN(tps) ? null : Math.round(tps * 10) / 10,
+      tps: tps === null || tps === undefined || Number.isNaN(tps) ? null : Math.round(tps * 10) / 10,
+      mspt: mspt === null || mspt === undefined || Number.isNaN(mspt) ? null : Math.round(mspt * 100) / 100,
       cpu: proc && proc.cpu !== null ? Math.round(proc.cpu) : null,
       ramMb: proc ? Math.round(proc.ramMb) : null,
       players: this.runner.state().players.length,
@@ -268,4 +298,4 @@ class Monitor extends EventEmitter {
   }
 }
 
-module.exports = { Monitor, tpsProbe };
+module.exports = { Monitor, tpsProbe, msptProbe };

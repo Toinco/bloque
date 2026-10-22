@@ -4,9 +4,9 @@ const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const { fetchJson, downloadFile } = require('./download');
-const { FABRIC_META, FORGE_MAVEN, NEOFORGE_MAVEN, forgeArtifact } = require('./versions');
+const { FABRIC_META, FORGE_MAVEN, NEOFORGE_MAVEN, forgeArtifact, isPaperLike } = require('./versions');
 const { ensureJava } = require('./java');
-const { identifyFiles, projectsInfo, TARGETS } = require('./addons');
+const { identifyFiles, projectsInfo, TARGETS, latestVersion, primaryFile } = require('./addons');
 const { minecraftDir } = require('./world');
 
 const execFileAsync = promisify(execFile);
@@ -76,7 +76,7 @@ async function listVersionIds(mcDir) {
 // Instala el cargador de mods en el juego y devuelve el id de versión que
 // tiene que usar el perfil.
 async function installLoader(meta, mcDir, dataDir, onProgress) {
-  if (meta.type === 'vanilla' || meta.type === 'paper') return meta.mcVersion;
+  if (meta.type === 'vanilla' || isPaperLike(meta)) return meta.mcVersion;
   if (meta.type === 'fabric') {
     const loader = meta.loaderVersion || (await fetchJson(`${FABRIC_META}/loader`)).find((l) => l.stable).version;
     const profile = await fetchJson(`${FABRIC_META}/loader/${encodeURIComponent(meta.mcVersion)}/${encodeURIComponent(loader)}/profile/json`);
@@ -117,7 +117,7 @@ async function installLoader(meta, mcDir, dataDir, onProgress) {
 // (según Modrinth). Los que no están en Modrinth no se pueden saber: se avisan.
 async function clientMods(serverDir, meta) {
   const t = TARGETS[meta.type];
-  if (!t || meta.type === 'paper') return { copy: [], unknown: [] };
+  if (!t || t.dir !== 'mods') return { copy: [], unknown: [] };
   let files = [];
   try {
     files = (await fs.promises.readdir(path.join(serverDir, t.dir))).filter((f) => f.endsWith('.jar'));
@@ -140,7 +140,42 @@ async function clientMods(serverDir, meta) {
   return { copy, unknown };
 }
 
-async function prepareClient({ meta, serverDir, dataDir, address, onProgress = () => {} }) {
+// ---------- Extras del lado del jugador ----------
+//
+// Sodium (más FPS) e Iris (shaders) son mods de Fabric (y de NeoForge desde
+// la 1.21). Si el server es Vanilla o Paper, el perfil del jugador se arma con
+// Fabric igual: los mods del lado del jugador no molestan al server.
+
+const SHADERS = {
+  'complementary-reimagined': 'Complementary Reimagined',
+  'makeup-ultra-fast-shaders': 'MakeUp Ultra Fast (para compus lentas)',
+};
+
+function extrasLoader(meta) {
+  if (meta.type === 'fabric' || meta.type === 'vanilla' || isPaperLike(meta)) return 'fabric';
+  if (meta.type === 'neoforge') return 'neoforge';
+  return null;
+}
+
+function extrasSupported(meta) {
+  const loader = extrasLoader(meta);
+  if (!loader) return false;
+  const t = meta.releaseTime ? Date.parse(meta.releaseTime) : Infinity;
+  return t >= Date.parse(loader === 'neoforge' ? '2024-06-13T00:00:00Z' : '2021-01-15T00:00:00Z');
+}
+
+async function downloadModrinth(project, loaders, mcVersion, dest) {
+  const fake = { type: 'fabric', mcVersion };
+  const version = await latestVersion(project, fake, mcVersion, loaders);
+  if (!version) return null;
+  const file = primaryFile(version);
+  await downloadFile(file.url, path.join(dest, file.filename), { sha1: file.hashes.sha1 });
+  return file.filename;
+}
+
+const MANIFEST = '.bloque-mods.json';
+
+async function prepareClient({ meta, serverDir, dataDir, address, extras = {}, onProgress = () => {} }) {
   const mcDir = minecraftDir();
   onProgress({ step: 'client-profile' });
   await fs.promises.mkdir(mcDir, { recursive: true });
@@ -150,7 +185,10 @@ async function prepareClient({ meta, serverDir, dataDir, address, onProgress = (
     await fs.promises.writeFile(profilesFile, JSON.stringify({ profiles: {}, settings: {}, version: 3 }, null, 2));
   }
 
-  const versionId = await installLoader(meta, mcDir, dataDir, onProgress);
+  const wantsExtras = extrasSupported(meta) && (extras.sodium || extras.iris);
+  // Con extras en un server sin mods, el perfil del jugador va con Fabric.
+  const loaderMeta = wantsExtras && meta.type !== 'fabric' && meta.type !== 'neoforge' ? { ...meta, type: 'fabric', loaderVersion: null } : meta;
+  const versionId = await installLoader(loaderMeta, mcDir, dataDir, onProgress);
   const safeName = meta.name.replace(/[\\/:*?"<>|]/g, '').trim() || 'Server';
   const gameDir = path.join(mcDir, 'bloque', `${safeName}-${meta.id.slice(-6)}`);
   await fs.promises.mkdir(gameDir, { recursive: true });
@@ -164,11 +202,39 @@ async function prepareClient({ meta, serverDir, dataDir, address, onProgress = (
   onProgress({ step: 'client-mods' });
   const mods = await clientMods(serverDir, meta);
   const modsDir = path.join(gameDir, 'mods');
-  if (mods.copy.length || fs.existsSync(modsDir)) {
+  if (mods.copy.length || fs.existsSync(modsDir) || wantsExtras) {
     await fs.promises.rm(modsDir, { recursive: true, force: true });
     await fs.promises.mkdir(modsDir, { recursive: true });
     for (const file of mods.copy) await fs.promises.copyFile(path.join(serverDir, TARGETS[meta.type].dir, file), path.join(modsDir, file));
   }
+  const added = [];
+  const extraFiles = [];
+  if (wantsExtras) {
+    onProgress({ step: 'client-extras' });
+    const loaders = [extrasLoader(meta)];
+    const projects = [];
+    if (extras.sodium || extras.iris) projects.push(['sodium', 'Sodium']);
+    if (extras.iris) projects.push(['iris', 'Iris']);
+    // Sodium e Iris en Fabric necesitan la Fabric API solo en algunas versiones: Iris la trae adentro.
+    for (const [project, label] of projects) {
+      const file = await downloadModrinth(project, loaders, meta.mcVersion, modsDir).catch(() => null);
+      if (file) {
+        added.push(label);
+        extraFiles.push(file);
+      }
+    }
+    if (extras.iris && extras.shader && SHADERS[extras.shader]) {
+      const shaderDir = path.join(gameDir, 'shaderpacks');
+      await fs.promises.mkdir(shaderDir, { recursive: true });
+      const pack = await downloadModrinth(extras.shader, ['iris', 'optifine'], meta.mcVersion, shaderDir).catch(() => null);
+      if (pack) {
+        added.push(SHADERS[extras.shader]);
+        await fs.promises.mkdir(path.join(gameDir, 'config'), { recursive: true });
+        await fs.promises.writeFile(path.join(gameDir, 'config', 'iris.properties'), `shaderPack=${pack}\nenableShaders=true\n`);
+      }
+    }
+  }
+  await fs.promises.writeFile(path.join(gameDir, MANIFEST), JSON.stringify({ server: mods.copy, extras: extraFiles }, null, 2));
 
   if (address) await fs.promises.writeFile(path.join(gameDir, 'servers.dat'), serversDat([{ name: meta.name, ip: address }]));
 
@@ -188,11 +254,64 @@ async function prepareClient({ meta, serverDir, dataDir, address, onProgress = (
       lastVersionId: versionId,
       gameDir,
       icon: 'Grass',
-      javaArgs: `-Xmx${meta.type === 'vanilla' || meta.type === 'paper' ? 4 : 6}G`,
+      javaArgs: `-Xmx${meta.type === 'vanilla' || isPaperLike(meta) ? 4 : 6}G`,
     };
     await fs.promises.writeFile(file, JSON.stringify(data, null, 2));
   }
-  return { versionId, gameDir, mods: mods.copy.length, unknown: mods.unknown };
+  return { versionId, gameDir, mods: mods.copy.length, unknown: mods.unknown, extras: added };
 }
 
-module.exports = { prepareClient, serversDat };
+function gameDirFor(meta) {
+  const safeName = meta.name.replace(/[\\/:*?"<>|]/g, '').trim() || 'Server';
+  return path.join(minecraftDir(), 'bloque', `${safeName}-${meta.id.slice(-6)}`);
+}
+
+// ---------- Mods de los amigos siempre al día ----------
+//
+// Quien tiene prendido un server compartido deja en la carpeta compartida
+// (cliente/) los mods que van del lado del jugador. Las compus de los amigos
+// que ya prepararon su Minecraft los copian solas cuando cambian.
+
+async function publishClientMods(sharedFolder, serverDir, meta) {
+  const mods = await clientMods(serverDir, meta);
+  const t = TARGETS[meta.type];
+  const target = path.join(sharedFolder, 'cliente');
+  const list = [];
+  for (const file of mods.copy) list.push({ file, sha1: await sha1(path.join(serverDir, t.dir, file)) });
+  const hash = crypto.createHash('sha1').update(JSON.stringify([meta.mcVersion, meta.type, meta.loaderVersion, list])).digest('hex');
+  const current = await readJson(path.join(target, 'mods.json'));
+  if (current && current.hash === hash) return false;
+  await fs.promises.mkdir(path.join(target, 'mods'), { recursive: true });
+  for (const { file } of list) {
+    const dest = path.join(target, 'mods', file);
+    if (!fs.existsSync(dest)) await fs.promises.copyFile(path.join(serverDir, t.dir, file), dest);
+  }
+  for (const name of await fs.promises.readdir(path.join(target, 'mods'))) {
+    if (!list.some((m) => m.file === name)) await fs.promises.rm(path.join(target, 'mods', name), { force: true });
+  }
+  await fs.promises.writeFile(path.join(target, 'mods.json'), JSON.stringify({ hash, mcVersion: meta.mcVersion, type: meta.type, loaderVersion: meta.loaderVersion, mods: list, at: new Date().toISOString() }, null, 2));
+  return true;
+}
+
+// Devuelve { changed, needsFullPrepare } y actualiza los mods del perfil si hace falta.
+async function syncFromShared(sharedFolder, meta, knownHash) {
+  const info = await readJson(path.join(sharedFolder, 'cliente', 'mods.json'));
+  if (!info || info.hash === knownHash) return { changed: false, hash: knownHash };
+  const gameDir = gameDirFor(meta);
+  if (!fs.existsSync(gameDir)) return { changed: false, hash: knownHash };
+  if (info.mcVersion !== meta.mcVersion || info.loaderVersion !== meta.loaderVersion) return { changed: false, needsFullPrepare: true, hash: knownHash };
+  const modsDir = path.join(gameDir, 'mods');
+  const previous = (await readJson(path.join(gameDir, MANIFEST))) || { server: [], extras: [] };
+  for (const m of info.mods) {
+    const src = path.join(sharedFolder, 'cliente', 'mods', m.file);
+    // El programa de la nube puede no haber terminado de bajarlo.
+    if (!fs.existsSync(src) || (await sha1(src)) !== m.sha1) return { changed: false, pending: true, hash: knownHash };
+  }
+  await fs.promises.mkdir(modsDir, { recursive: true });
+  for (const old of previous.server || []) if (!info.mods.some((m) => m.file === old)) await fs.promises.rm(path.join(modsDir, old), { force: true });
+  for (const m of info.mods) await fs.promises.copyFile(path.join(sharedFolder, 'cliente', 'mods', m.file), path.join(modsDir, m.file));
+  await fs.promises.writeFile(path.join(gameDir, MANIFEST), JSON.stringify({ server: info.mods.map((m) => m.file), extras: previous.extras || [] }, null, 2));
+  return { changed: true, hash: info.hash, count: info.mods.length };
+}
+
+module.exports = { prepareClient, serversDat, extrasSupported, publishClientMods, syncFromShared, gameDirFor, SHADERS };

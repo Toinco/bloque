@@ -1,7 +1,9 @@
 const { fetchJson } = require('./download');
 
 const MOJANG_MANIFEST = 'https://piston-meta.mojang.com/mc/game/version_manifest_v2.json';
-const PAPER_API = 'https://fill.papermc.io/v3/projects/paper';
+const FILL_API = 'https://fill.papermc.io/v3/projects';
+const PAPER_API = `${FILL_API}/paper`;
+const PURPUR_API = 'https://api.purpurmc.org/v2/purpur';
 const FABRIC_META = 'https://meta.fabricmc.net/v2/versions';
 const FORGE_PROMOS = 'https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json';
 const FORGE_MAVEN = 'https://maven.minecraftforge.net/net/minecraftforge/forge';
@@ -11,13 +13,23 @@ const NEOFORGE_MAVEN = 'https://maven.neoforged.net/releases/net/neoforged/neofo
 // Mojang no publica el .jar del servidor para versiones anteriores a la 1.2.5.
 const FIRST_SERVER_RELEASE = Date.parse('2012-03-29T00:00:00Z');
 
+// plugins: acepta plugins de Bukkit/Paper. proxy: no es un mundo sino la
+// "puerta de entrada" que reparte a los jugadores entre varios servers.
 const SERVER_TYPES = {
   vanilla: { label: 'Vanilla', mods: false },
-  paper: { label: 'Paper', mods: false },
+  paper: { label: 'Paper', mods: false, plugins: true },
+  purpur: { label: 'Purpur', mods: false, plugins: true },
+  folia: { label: 'Folia', mods: false, plugins: true },
   fabric: { label: 'Fabric', mods: true },
   forge: { label: 'Forge', mods: true },
   neoforge: { label: 'NeoForge', mods: true },
+  velocity: { label: 'Velocity', mods: false, plugins: true, proxy: true },
 };
+
+// Paper y sus derivados (Purpur, Folia): mismos comandos, carpetas y plugins.
+const PAPER_FAMILY = new Set(['paper', 'purpur', 'folia']);
+const isPaperLike = (meta) => Boolean(meta) && PAPER_FAMILY.has(meta.type);
+const isProxy = (meta) => Boolean(meta) && meta.type === 'velocity';
 
 // Forge y NeoForge no se descargan listos: se baja su instalador y se corre
 // dentro de la carpeta del server.
@@ -108,11 +120,21 @@ async function listVersions(type) {
       .filter((v) => (v.type === 'release' || v.type === 'snapshot') && Date.parse(v.releaseTime) >= FIRST_SERVER_RELEASE)
       .map((v) => ({ id: v.id, stable: v.type === 'release' }));
   }
-  if (type === 'paper') {
-    const data = await cached('paper', 10 * 60 * 1000, () => fetchJson(PAPER_API));
+  if (type === 'paper' || type === 'folia') {
+    const data = await cached(type, 10 * 60 * 1000, () => fetchJson(`${FILL_API}/${type}`));
     return Object.values(data.versions)
       .flat()
       .map((id) => ({ id, stable: !/-(pre|rc|snapshot)/i.test(id) }));
+  }
+  if (type === 'purpur') {
+    const data = await cached('purpur', 10 * 60 * 1000, () => fetchJson(PURPUR_API));
+    return [...data.versions].reverse().map((id) => ({ id, stable: !/-(pre|rc|snapshot)/i.test(id) }));
+  }
+  if (type === 'velocity') {
+    const data = await cached('velocity', 10 * 60 * 1000, () => fetchJson(`${FILL_API}/velocity`));
+    return Object.values(data.versions)
+      .flat()
+      .map((id) => ({ id, stable: !/SNAPSHOT/i.test(id) }));
   }
   if (type === 'fabric') {
     const games = await cached('fabric', 10 * 60 * 1000, () => fetchJson(`${FABRIC_META}/game`));
@@ -143,7 +165,7 @@ async function mojangInfo(mcVersion) {
 // loaderVersion sirve para pedir una versión puntual del cargador de mods (por
 // ejemplo, la que pide un modpack); si no, se usa la última estable.
 async function resolveServerJar(type, mcVersion, { loaderVersion } = {}) {
-  const info = await mojangInfo(mcVersion);
+  const info = type === 'velocity' ? null : await mojangInfo(mcVersion);
 
   if (type === 'vanilla') {
     const meta = await mojangVersion(mcVersion);
@@ -152,14 +174,26 @@ async function resolveServerJar(type, mcVersion, { loaderVersion } = {}) {
     return { url: server.url, sha1: server.sha1, ...info };
   }
 
-  if (type === 'paper') {
-    const build = await fetchJson(`${PAPER_API}/versions/${encodeURIComponent(mcVersion)}/builds/latest`).catch((err) => {
-      if (err.status === 404) throw new Error(`Paper todavía no tiene una versión para Minecraft ${mcVersion}.`);
+  if (type === 'paper' || type === 'folia' || type === 'velocity') {
+    const label = SERVER_TYPES[type].label;
+    const build = await fetchJson(`${FILL_API}/${type}/versions/${encodeURIComponent(mcVersion)}/builds/latest`).catch((err) => {
+      if (err.status === 404) throw new Error(`${label} todavía no tiene una versión ${type === 'velocity' ? mcVersion : `para Minecraft ${mcVersion}`}.`);
       throw err;
     });
     const jar = build.downloads && build.downloads['server:default'];
-    if (!jar) throw new Error(`Paper no tiene descarga para Minecraft ${mcVersion}.`);
+    if (!jar) throw new Error(`${label} no tiene descarga para ${mcVersion}.`);
+    // Velocity no es una versión de Minecraft y acepta jugadores de casi todas.
+    // La 3.x pide Java 21; la 4.x, Java 25.
+    if (type === 'velocity') return { url: jar.url, sha256: jar.checksums && jar.checksums.sha256, javaMajor: parseInt(mcVersion, 10) >= 4 ? 25 : 21, releaseTime: null };
     return { url: jar.url, sha256: jar.checksums && jar.checksums.sha256, ...info };
+  }
+
+  if (type === 'purpur') {
+    const build = await fetchJson(`${PURPUR_API}/${encodeURIComponent(mcVersion)}/latest`).catch((err) => {
+      if (err.status === 404) throw new Error(`Purpur todavía no tiene una versión para Minecraft ${mcVersion}.`);
+      throw err;
+    });
+    return { url: `${PURPUR_API}/${encodeURIComponent(mcVersion)}/${build.build}/download`, md5: build.md5, ...info };
   }
 
   if (type === 'fabric') {
@@ -206,4 +240,4 @@ async function fabricLoaderFor(mcVersion) {
   return (loaders.find((l) => l.stable) || loaders[0]).version;
 }
 
-module.exports = { SERVER_TYPES, listVersions, resolveServerJar, compareMc, mojangVersion, fabricLoaderFor, FABRIC_META, FORGE_MAVEN, NEOFORGE_MAVEN, forgeArtifact };
+module.exports = { SERVER_TYPES, isPaperLike, isProxy, PAPER_FAMILY, listVersions, resolveServerJar, compareMc, mojangVersion, fabricLoaderFor, FABRIC_META, FORGE_MAVEN, NEOFORGE_MAVEN, forgeArtifact };

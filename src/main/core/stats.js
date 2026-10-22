@@ -50,7 +50,9 @@ function parseLegacy(data) {
 
 async function playerStats(store, id) {
   const dir = store.dir(id);
-  const statsDir = path.join(await store.worldDir(id), 'stats');
+  // Minecraft 26 guarda las estadísticas en players/stats; antes, en stats.
+  const worldDir = await store.worldDir(id);
+  const statsDir = fs.existsSync(path.join(worldDir, 'players', 'stats')) ? path.join(worldDir, 'players', 'stats') : path.join(worldDir, 'stats');
   const cache = (await readJson(path.join(dir, 'usercache.json'))) || [];
   const names = new Map(cache.map((e) => [String(e.uuid).toLowerCase(), e.name]));
   let files = [];

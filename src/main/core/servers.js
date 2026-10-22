@@ -197,6 +197,7 @@ class ServerStore {
       await downloadFile(jar.url, path.join(dir, jar.installer ? INSTALLER_FILE : JAR_FILE), {
         sha1: jar.sha1,
         sha256: jar.sha256,
+        md5: jar.md5,
         onProgress: (received, total) => onProgress({ step: 'jar', received, total }),
       });
       const java = await ensureJava(this.dataDir, jar.javaMajor, (received, total) => onProgress({ step: 'java', received, total }));
@@ -221,11 +222,13 @@ class ServerStore {
         eulaAccepted: false,
         createdAt: new Date().toISOString(),
       };
-      await setProperties(path.join(dir, 'server.properties'), {
-        'server-port': meta.port,
-        'online-mode': meta.onlineMode,
-        motd: escapeProperty(name),
-      });
+      if (!SERVER_TYPES[type].proxy) {
+        await setProperties(path.join(dir, 'server.properties'), {
+          'server-port': meta.port,
+          'online-mode': meta.onlineMode,
+          motd: escapeProperty(name),
+        });
+      }
       if (SERVER_TYPES[type].mods) await fs.promises.mkdir(path.join(dir, 'mods'), { recursive: true });
       await writeJson(path.join(dir, META_FILE), meta);
       return meta;
@@ -273,6 +276,7 @@ class ServerStore {
     await downloadFile(jar.url, dest, {
       sha1: jar.sha1,
       sha256: jar.sha256,
+      md5: jar.md5,
       onProgress: (received, total) => onProgress({ step: 'jar', received, total }),
     });
     const java = await ensureJava(this.dataDir, jar.javaMajor, (received, total) => onProgress({ step: 'java', received, total }));

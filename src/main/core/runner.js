@@ -6,6 +6,7 @@ const { EventEmitter } = require('events');
 const { ensureJava } = require('./java');
 const { downloadFile } = require('./download');
 const { JAR_FILE } = require('./servers');
+const { isPaperLike } = require('./versions');
 
 const MAX_LOG_LINES = 2000;
 let quietCounter = 0;
@@ -46,7 +47,7 @@ async function log4jArgs(meta, dir) {
   const args = ['-Dlog4j2.formatMsgNoLookups=true'];
   // Paper ya corrigió la falla en sus propias versiones y usa su propia
   // configuración de consola, así que ahí no se pisa.
-  if (meta.type === 'paper' || !meta.releaseTime) return args;
+  if (isPaperLike(meta) || !meta.releaseTime) return args;
   const released = Date.parse(meta.releaseTime);
   const fix = LOG4J_FIXES.find((f) => released >= Date.parse(f.from) && released < Date.parse(f.until));
   if (!fix) return args;
@@ -64,6 +65,24 @@ function launchArgs(meta) {
   const launch = meta.launch || {};
   if (launch.unixArgs) return [`@${process.platform === 'win32' ? launch.winArgs : launch.unixArgs}`, 'nogui'];
   return ['-jar', launch.jar || JAR_FILE, 'nogui'];
+}
+
+// Recolector de basura ZGC: pausas casi nulas, a cambio de un poco más de
+// memoria y procesador. Rinde en compus con varios núcleos y memoria de sobra.
+const ZGC_FLAGS = ['-XX:+IgnoreUnrecognizedVMOptions', '-XX:+UseZGC', '-XX:+ZGenerational', '-XX:+DisableExplicitGC', '-XX:+PerfDisableSharedMem'];
+
+// Qué Java y qué recolector usa el server: el que eligió la prueba automática
+// (javaOverride), el que se está probando ahora (trial) o el normal.
+function javaChoice(meta, trial) {
+  const pick = trial || meta.javaOverride || null;
+  const major = pick && pick.major ? pick.major : meta.javaMajor;
+  const gc = pick && pick.gc ? pick.gc : 'g1';
+  return { major, gc };
+}
+
+function gcFlags(major, gc) {
+  if (gc === 'zgc' && major >= 21) return ZGC_FLAGS;
+  return major >= 11 ? GC_FLAGS : ['-XX:+UseG1GC'];
 }
 
 // Parámetros de Java propios de cada server (por ejemplo, los que pone la
@@ -110,7 +129,7 @@ class ServerRunner extends EventEmitter {
   }
 
   state() {
-    return { serverId: this.serverId, status: this.status, players: [...this.players].sort(), startedAt: this.startedAt };
+    return { serverId: this.serverId, status: this.status, players: [...this.players].sort(), startedAt: this.startedAt, java: this.java || null };
   }
 
   pid() {
@@ -129,7 +148,8 @@ class ServerRunner extends EventEmitter {
     this.emit('line', line);
   }
 
-  async start(id) {
+  // options.trial: { major, gc } para probar otra configuración de Java.
+  async start(id, options = {}) {
     if (this.proc) {
       throw new Error(this.serverId === id ? 'Ese server ya está prendido.' : 'Ya hay otro server prendido. Apagalo primero.');
     }
@@ -145,21 +165,24 @@ class ServerRunner extends EventEmitter {
     this.players.clear();
     this.quiet = [];
     this.startedAt = new Date().toISOString();
+    this.java = javaChoice(meta, options.trial);
     this.setStatus('starting');
 
     try {
-      const java = await ensureJava(this.store.dataDir, meta.javaMajor);
+      const { major, gc } = this.java;
+      const java = await ensureJava(this.store.dataDir, major);
       const startMb = Math.min(1024, meta.ramMb);
       const args = [
         `-Xms${startMb}M`,
         `-Xmx${meta.ramMb}M`,
-        ...(meta.javaMajor >= 11 ? GC_FLAGS : ['-XX:+UseG1GC']),
+        ...gcFlags(major, gc),
         ...extraJavaArgs(meta),
         ...(await log4jArgs(meta, dir)),
         '-Dfile.encoding=UTF-8',
         ...launchArgs(meta),
       ];
-      this.pushLine(`Prendiendo ${meta.name} (${meta.type} ${meta.mcVersion}, ${meta.ramMb} MB de RAM)...`, 'info');
+      const javaNote = major !== meta.javaMajor || gc !== 'g1' ? `, Java ${major}${gc === 'zgc' ? ' con ZGC' : ''}` : '';
+      this.pushLine(`Prendiendo ${meta.name} (${meta.type} ${meta.mcVersion}, ${meta.ramMb} MB de RAM${javaNote})...`, 'info');
       this.proc = spawn(java, args, { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] });
     } catch (err) {
       this.serverId = null;
@@ -218,8 +241,9 @@ class ServerRunner extends EventEmitter {
       this.setStatus('running');
       return;
     }
-    const joined = /\]:? ([^\s<>[\]]+) joined the game$/.exec(text);
-    const left = /\]:? ([^\s<>[\]]+) left the game$/.exec(text);
+    // Velocity (la red de servers) avisa distinto cuando alguien entra o sale.
+    const joined = /\]:? ([^\s<>[\]]+) joined the game$/.exec(text) || /\[connected player\] ([^\s(]+) \([^)]*\) has connected/.exec(text);
+    const left = /\]:? ([^\s<>[\]]+) left the game$/.exec(text) || /\[connected player\] ([^\s(]+) \([^)]*\) has disconnected/.exec(text);
     if (joined) this.players.add(joined[1]);
     else if (left) this.players.delete(left[1]);
     if (joined || left) {
@@ -318,4 +342,4 @@ class ServerRunner extends EventEmitter {
   }
 }
 
-module.exports = { ServerRunner, launchArgs, parseChat, portIsFree };
+module.exports = { ServerRunner, launchArgs, parseChat, portIsFree, javaChoice, gcFlags, extraJavaArgs, log4jArgs };

@@ -6,6 +6,7 @@ const { promisify } = require('util');
 const { ensureJava } = require('./java');
 const { portIsFree } = require('./runner');
 const { pingServer } = require('./ping');
+const { isPaperLike } = require('./versions');
 
 const execFileAsync = promisify(execFile);
 
@@ -63,7 +64,7 @@ async function diagnose({ store, runner, tunnel, shared, id }) {
       ramMb: suggested,
       label: `Bajar a ${(suggested / 1024).toFixed(1)} GB`,
     });
-  } else if (meta.ramMb < 2048 && meta.type !== 'vanilla' && meta.type !== 'paper') {
+  } else if (meta.ramMb < 2048 && meta.type !== 'vanilla' && !isPaperLike(meta) && meta.type !== 'velocity') {
     add('warn', 'Memoria', 'Con mods, menos de 2 GB suele quedarse corto y el server se cierra solo.', { kind: 'ram', ramMb: 4096, label: 'Subir a 4 GB' });
   } else {
     add('ok', 'Memoria', `${(meta.ramMb / 1024).toFixed(1)} GB para el server; la compu tiene ${(freeMb / 1024).toFixed(1)} GB libres ahora.`);

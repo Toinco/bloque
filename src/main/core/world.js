@@ -4,6 +4,9 @@ const path = require('path');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const { worldFolders } = require('./backups');
+const nbt = require('./nbt');
+const region = require('./region');
+const { readSpawn } = require('./warmup');
 
 const execFileAsync = promisify(execFile);
 
@@ -356,5 +359,81 @@ class Worlds {
     }
   }
 }
+
+// ---------- Nether, End y chunks sin visitar ----------
+
+Worlds.prototype.resetDimension = async function resetDimension(id, dim) {
+  this.requireStopped(id, 'reiniciar esa dimensión');
+  if (!['nether', 'end'].includes(dim)) throw new Error('Solo se pueden reiniciar el Nether o el End.');
+  const serverDir = this.store.dir(id);
+  const world = await this.store.worldName(id);
+  let removed = 0;
+  for (const dir of region.dimensionDirs(serverDir, world, dim)) {
+    if (!fs.existsSync(dir)) continue;
+    for (const sub of ['region', 'entities', 'poi']) {
+      const target = path.join(dir, sub);
+      if (!fs.existsSync(target)) continue;
+      removed += await dirSize(target);
+      await fs.promises.rm(target, { recursive: true, force: true });
+    }
+    // Minecraft 26: la pelea con el dragón se guarda aparte.
+    if (dim === 'end') await fs.promises.rm(path.join(dir, 'data', 'minecraft', 'ender_dragon_fight.dat'), { force: true });
+  }
+  // Versiones anteriores: la pelea con el dragón está en level.dat. Sin borrarla,
+  // el End nuevo quedaría sin dragón.
+  if (dim === 'end') {
+    for (const folder of [world, `${world}_the_end`]) {
+      const file = path.join(serverDir, folder, 'level.dat');
+      if (!fs.existsSync(file)) continue;
+      try {
+        const level = await nbt.readFile(file);
+        const data = level.Data || {};
+        let changed = nbt.removeKey(data, 'DragonFight');
+        if (data.DimensionData && data.DimensionData['1']) changed = nbt.removeKey(data.DimensionData['1'], 'DragonFight') || changed;
+        if (changed) await nbt.writeGzipFile(file, level);
+      } catch {
+        // level.dat ilegible: se deja como está.
+      }
+    }
+  }
+  return { removed };
+};
+
+// Chunks que nadie visitó (menos de minSeconds con algún jugador cerca). Nunca
+// toca los que están cerca del spawn ni en las zonas protegidas.
+Worlds.prototype.pruneWalk = async function pruneWalk(id, { minSeconds = 30, keepRadius = 256, apply = false } = {}) {
+  this.requireStopped(id, 'borrar chunks');
+  const serverDir = this.store.dir(id);
+  const world = await this.store.worldName(id);
+  const meta = await this.store.get(id);
+  const spawn = await readSpawn(path.join(serverDir, world));
+  const zones = meta.zones || [];
+  const minTicks = Math.max(1, minSeconds) * 20;
+  const result = { chunks: 0, bytes: 0, total: 0, freed: 0 };
+  for (const dim of region.DIMENSIONS) {
+    const dir = region.dimensionDir(serverDir, world, dim);
+    if (!dir) continue;
+    const center = dim === 'overworld' ? spawn : dim === 'nether' ? { x: spawn.x / 8, z: spawn.z / 8 } : { x: 0, z: 0 };
+    const keep = (cx, cz) => {
+      const bx = cx * 16 + 8;
+      const bz = cz * 16 + 8;
+      if (Math.abs(bx - center.x) <= keepRadius && Math.abs(bz - center.z) <= keepRadius) return true;
+      if (dim !== 'overworld') return false;
+      return zones.some((zn) => bx >= Math.min(zn.x1, zn.x2) - 32 && bx <= Math.max(zn.x1, zn.x2) + 32 && bz >= Math.min(zn.z1, zn.z2) - 32 && bz <= Math.max(zn.z1, zn.z2) + 32);
+    };
+    for (const reg of await region.listRegions(path.join(dir, 'region'))) {
+      const scan = await region.scanUnvisited(reg.file, minTicks, keep);
+      result.chunks += scan.remove.length;
+      result.bytes += scan.bytes;
+      result.total += scan.total;
+      if (apply && scan.remove.length) {
+        result.freed += await region.rewriteWithout(reg.file, scan.remove);
+        // Los bichos y los puntos de interés de esos chunks van en archivos aparte.
+        for (const sub of ['entities', 'poi']) result.freed += await region.rewriteWithout(path.join(dir, sub, path.basename(reg.file)), scan.remove);
+      }
+    }
+  }
+  return result;
+};
 
 module.exports = { Worlds, minecraftDir, dirSize, DIFFICULTIES, GAMEMODES, LEVEL_TYPES, GAMERULES };

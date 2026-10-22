@@ -24,6 +24,8 @@ const INFO_FILE = 'bloque-compartido.json';
 const STATE_FILE = 'estado.json';
 const LOCK_FILE = 'prendido.json';
 const TUNNEL_FILE = 'tunel.json';
+// Pedido de "mudanza": quien lo tiene prendido le pasa el server a otra compu.
+const HANDOFF_FILE = 'mudanza.json';
 const ARCHIVE = 'servidor.zip';
 const SETTINGS_IN_ARCHIVE = 'bloque-ajustes.json';
 const FORMAT = 2;
@@ -54,6 +56,18 @@ const SHARED_KEYS = [
   'bedrock',
   'resourcePack',
   'bluemap',
+  // Bloque 0.4
+  'chatFilter',
+  'moderation',
+  'zones',
+  'pendingWorld',
+  'welcome',
+  'ntfyTopic',
+  'invitedBy',
+  'modProfiles',
+  'activeModProfile',
+  'achievementsGranted',
+  'discordChannel',
 ];
 
 // Lo que cada compu vuelve a descargar sola y no hace falta subir. Forge y
@@ -505,6 +519,36 @@ class Shared {
     if (!info) return;
     const changed = Object.entries(patch).some(([k, v]) => info[k] !== v);
     if (changed) await writeJson(file, { ...info, ...patch });
+  }
+
+  // ---------- Mudanza a otra compu ----------
+
+  async requestHandoff(meta, to) {
+    const me = await this.me();
+    await writeJson(path.join(this.folderOf(meta), HANDOFF_FILE), { from: me.id, fromName: me.name, to: to.id, toName: to.name, at: new Date().toISOString() });
+  }
+
+  // El pedido de mudanza dirigido a esta compu (si hay uno reciente).
+  async pendingHandoff(meta) {
+    if (!meta.shared || !fs.existsSync(path.join(meta.shared.folder, HANDOFF_FILE))) return null;
+    const data = await readJson(path.join(meta.shared.folder, HANDOFF_FILE));
+    if (!data || Date.now() - Date.parse(data.at) > 15 * 60 * 1000) return null;
+    const me = await this.me();
+    return data.to === me.id ? data : null;
+  }
+
+  async clearHandoff(meta) {
+    if (meta.shared) await fs.promises.rm(path.join(meta.shared.folder, HANDOFF_FILE), { force: true });
+  }
+
+  // Lugar nuevo de la carpeta compartida en esta compu (por ejemplo, después de
+  // pasar Bloque a otra compu): se busca por el identificador del server.
+  async relocate(id) {
+    const meta = await this.store.get(id);
+    if (!meta.shared) throw new Error('Este server no es compartido.');
+    const folder = await this.findByCode(String(meta.shared.sharedId).replace(/-/g, '').slice(0, 10));
+    if (!folder) throw new Error('No encontré la carpeta compartida en esta compu. Revisá que Google Drive (o la app que la sincroniza) esté abierta.');
+    return this.store.setFlags(id, { shared: { ...meta.shared, folder } });
   }
 
   async setAddress(meta, address, bedrockAddress) {

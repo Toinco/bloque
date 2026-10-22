@@ -14,18 +14,32 @@ const execFileAsync = promisify(execFile);
 // así nunca escriben dos compus el mismo archivo.
 
 const DIR = 'bloque-app';
+// Versiones de prueba ("0.4.0-beta.1"): solo las ven los amigos que eligieron
+// el canal beta en los ajustes, para probarlas antes que todos.
+const DIR_BETA = 'bloque-app-beta';
+
+const isBeta = (version) => /-/.test(String(version));
+const dirFor = (version) => (isBeta(version) ? DIR_BETA : DIR);
 
 function platformKey(platform = process.platform, arch = process.arch) {
   return `${platform}-${arch}`;
 }
 
+// "0.4.0" > "0.4.0-beta.2" > "0.4.0-beta.1" > "0.3.0".
 function compareVersions(a, b) {
-  const pa = String(a).split('.').map((n) => parseInt(n, 10) || 0);
-  const pb = String(b).split('.').map((n) => parseInt(n, 10) || 0);
+  const [mainA, preA] = String(a).split('-');
+  const [mainB, preB] = String(b).split('-');
+  const pa = mainA.split('.').map((n) => parseInt(n, 10) || 0);
+  const pb = mainB.split('.').map((n) => parseInt(n, 10) || 0);
   for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
     if ((pa[i] || 0) !== (pb[i] || 0)) return (pa[i] || 0) - (pb[i] || 0);
   }
-  return 0;
+  if (!preA && preB) return 1;
+  if (preA && !preB) return -1;
+  if (!preA && !preB) return 0;
+  const na = parseInt((/(\d+)$/.exec(preA) || [])[1], 10) || 0;
+  const nb = parseInt((/(\d+)$/.exec(preB) || [])[1], 10) || 0;
+  return na - nb;
 }
 
 async function readJson(file) {
@@ -49,7 +63,7 @@ function sha256(file) {
 // Empaqueta una app ya armada (Bloque.app en Mac, la carpeta de Bloque.exe en
 // Windows) y la deja en la carpeta compartida.
 async function publishBuild(folder, { version, key, appPath, by }) {
-  const dir = path.join(folder, DIR);
+  const dir = path.join(folder, dirFor(version));
   await fs.promises.mkdir(dir, { recursive: true });
   const current = await readJson(path.join(dir, `${key}.json`));
   if (current && compareVersions(current.version, version) >= 0) return false;
@@ -111,11 +125,14 @@ class Updater {
   // Busca en las carpetas compartidas una versión más nueva para esta compu.
   async check(folders) {
     let best = null;
+    const dirs = this.settings.get().updateChannel === 'beta' ? [DIR, DIR_BETA] : [DIR];
     for (const folder of folders) {
-      const info = await readJson(path.join(folder, DIR, `${platformKey()}.json`));
-      if (!info || compareVersions(info.version, this.version()) <= 0) continue;
-      if (!fs.existsSync(path.join(folder, DIR, info.file))) continue;
-      if (!best || compareVersions(info.version, best.version) > 0) best = { ...info, folder };
+      for (const dir of dirs) {
+        const info = await readJson(path.join(folder, dir, `${platformKey()}.json`));
+        if (!info || compareVersions(info.version, this.version()) <= 0) continue;
+        if (!fs.existsSync(path.join(folder, dir, info.file))) continue;
+        if (!best || compareVersions(info.version, best.version) > 0) best = { ...info, folder, dir, beta: isBeta(info.version) };
+      }
     }
     this.available = best;
     return best;
@@ -131,7 +148,7 @@ class Updater {
     await fs.promises.rm(work, { recursive: true, force: true });
     await fs.promises.mkdir(work, { recursive: true });
     const zip = path.join(work, info.file);
-    await fs.promises.copyFile(path.join(info.folder, DIR, info.file), zip);
+    await fs.promises.copyFile(path.join(info.folder, info.dir || DIR, info.file), zip);
     if ((await sha256(zip)) !== info.sha256) throw new Error('La actualización todavía se está sincronizando. Probá en un rato.');
     const extracted = path.join(work, 'nueva');
     await fs.promises.mkdir(extracted);
@@ -183,4 +200,4 @@ class Updater {
   }
 }
 
-module.exports = { Updater, publishBuild, platformKey, compareVersions, DIR };
+module.exports = { Updater, publishBuild, platformKey, compareVersions, DIR, DIR_BETA, isBeta };

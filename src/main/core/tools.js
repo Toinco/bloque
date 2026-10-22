@@ -3,6 +3,7 @@ const os = require('os');
 const path = require('path');
 const { downloadFile, fetchJson } = require('./download');
 const { installProject, installDatapack, supportsAddons, latestVersion, primaryFile, TARGETS } = require('./addons');
+const { isPaperLike } = require('./versions');
 
 // ---------- Plugins y mods "de la casa" ----------
 
@@ -41,7 +42,7 @@ function pregenCommands(radius) {
 // ---------- Mapa del mundo (BlueMap) ----------
 
 function bluemapConfigDir(meta, dir) {
-  return meta.type === 'paper' ? path.join(dir, 'plugins', 'BlueMap') : path.join(dir, 'config', 'bluemap');
+  return isPaperLike(meta) ? path.join(dir, 'plugins', 'BlueMap') : path.join(dir, 'config', 'bluemap');
 }
 
 // BlueMap necesita que se acepte la descarga de las texturas del juego (lo
@@ -76,7 +77,7 @@ const GEYSER_API = 'https://download.geysermc.org/v2/projects';
 const BEDROCK_PORT = 19132;
 
 function bedrockSupported(meta) {
-  return ['paper', 'fabric', 'neoforge'].includes(meta.type);
+  return isPaperLike(meta) || ['fabric', 'neoforge'].includes(meta.type);
 }
 
 // Geyser traduce el juego de celular y consola al de compu. Floodgate deja
@@ -87,7 +88,7 @@ async function installBedrock(store, id) {
   const dir = store.dir(id);
   let current = meta;
   current = (await ensureAddon(store, id, 'geyser', 'Geyser')).meta;
-  if (meta.type === 'paper') {
+  if (isPaperLike(meta)) {
     // Floodgate para Paper no está en Modrinth: se baja de la página oficial de GeyserMC.
     const build = await fetchJson(`${GEYSER_API}/floodgate/versions/latest/builds/latest`);
     const download = build.downloads && build.downloads.spigot;
@@ -110,9 +111,9 @@ async function optimize(store, id) {
   const totalMb = Math.floor(os.totalmem() / 1024 / 1024);
   const cores = os.cpus().length;
   const modCount = Object.keys(meta.addons || {}).length + (meta.modpack ? 100 : 0);
-  const heavy = meta.type !== 'vanilla' && meta.type !== 'paper' && modCount > 20;
+  const heavy = meta.type !== 'vanilla' && !isPaperLike(meta) && modCount > 20;
   // Memoria: lo justo para el tipo de server, sin pasar de un tercio de la compu.
-  const wanted = heavy ? 8192 : meta.type === 'paper' || meta.type === 'vanilla' ? 4096 : 6144;
+  const wanted = heavy ? 8192 : isPaperLike(meta) || meta.type === 'vanilla' ? 4096 : 6144;
   const cap = Math.max(2048, Math.floor(totalMb / 3 / 512) * 512);
   const ramMb = Math.min(wanted, cap);
   const view = cores >= 10 && totalMb >= 16384 ? 12 : cores >= 6 ? 10 : 8;

@@ -21,7 +21,7 @@ async function fetchJson(url, options = {}) {
 
 // Descarga a un archivo temporal, verifica el hash si se conoce y recién ahí lo
 // mueve a su lugar, para no dejar nunca un archivo a medias con el nombre final.
-async function downloadFile(url, dest, { sha1, sha256, onProgress } = {}) {
+async function downloadFile(url, dest, { sha1, sha256, md5, onProgress } = {}) {
   const res = await fetch(url, { headers: { 'User-Agent': USER_AGENT } });
   if (!res.ok || !res.body) {
     const err = new Error(`HTTP ${res.status} al descargar ${url}`);
@@ -32,7 +32,7 @@ async function downloadFile(url, dest, { sha1, sha256, onProgress } = {}) {
   await fs.promises.mkdir(path.dirname(dest), { recursive: true });
   const tmp = `${dest}.part`;
   const total = Number(res.headers.get('content-length')) || 0;
-  const algo = sha256 ? 'sha256' : sha1 ? 'sha1' : null;
+  const algo = sha256 ? 'sha256' : sha1 ? 'sha1' : md5 ? 'md5' : null;
   const hash = algo ? crypto.createHash(algo) : null;
   let received = 0;
   let lastReport = 0;
@@ -51,7 +51,7 @@ async function downloadFile(url, dest, { sha1, sha256, onProgress } = {}) {
   try {
     await pipeline(source, fs.createWriteStream(tmp));
     if (hash) {
-      const expected = (sha256 || sha1).toLowerCase();
+      const expected = (sha256 || sha1 || md5).toLowerCase();
       const actual = hash.digest('hex');
       if (actual !== expected) {
         throw new Error(`La descarga de ${path.basename(dest)} llegó dañada (el hash no coincide). Probá de nuevo.`);

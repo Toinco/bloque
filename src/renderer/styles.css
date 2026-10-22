@@ -2253,3 +2253,404 @@ table.stats td:nth-child(-n + 2) {
     font-size: 13px;
   }
 }
+
+/* ---------- Bloque 0.4 ---------- */
+
+.link-btn {
+  background: none;
+  border: 0;
+  padding: 0;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  text-decoration: underline;
+  text-decoration-color: var(--line-2);
+  text-underline-offset: 3px;
+}
+
+.link-btn:hover {
+  color: var(--accent);
+}
+
+:focus-visible {
+  outline: 2px solid var(--diamond);
+  outline-offset: 2px;
+}
+
+.inline-code {
+  font-family: var(--mono);
+  background: var(--panel-2);
+  border: 1px solid var(--line);
+  border-radius: 6px;
+  padding: 2px 6px;
+  user-select: all;
+  word-break: break-all;
+}
+
+textarea {
+  width: 100%;
+  font: inherit;
+  color: var(--text);
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 10px 12px;
+  resize: vertical;
+}
+
+/* Chat: barra del filtro */
+.filter-bar {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+
+.filter-bar .switch-row {
+  flex: 1;
+  margin: 0;
+}
+
+/* Grupo */
+.group-grid {
+  align-items: start;
+}
+
+.vote-time,
+.agenda-when {
+  font-family: var(--mono);
+  min-width: 4.5em;
+}
+
+.vote-bar {
+  flex: 0 0 90px;
+  height: 8px;
+  border-radius: 99px;
+  background: var(--panel-3);
+  overflow: hidden;
+}
+
+.vote-fill {
+  display: block;
+  height: 100%;
+  background: var(--grass);
+}
+
+.party-grid {
+  grid-template-columns: repeat(auto-fit, minmax(200px, 1fr));
+}
+
+.party-card {
+  text-align: left;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  color: var(--text);
+  font: inherit;
+}
+
+.party-card:disabled {
+  opacity: 0.5;
+  cursor: not-allowed;
+}
+
+.photos-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+  gap: 8px;
+}
+
+.photo {
+  position: relative;
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  overflow: hidden;
+  background: var(--bg-2);
+  cursor: zoom-in;
+  aspect-ratio: 16 / 10;
+}
+
+.photo-img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+}
+
+.photo-meta {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  padding: 4px 6px;
+  font-size: 0.72rem;
+  color: #fff;
+  background: linear-gradient(transparent, rgba(0, 0, 0, 0.75));
+  text-align: left;
+}
+
+/* Perfil */
+.profile-head {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.profile-skin {
+  width: 64px;
+  height: 64px;
+  image-rendering: pixelated;
+  border-radius: 6px;
+  background: var(--panel-2);
+}
+
+.achievements {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.achievement {
+  padding: 4px 10px;
+  border-radius: 99px;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  font-size: 0.85rem;
+}
+
+.achievement.done {
+  border-color: var(--gold);
+  color: var(--gold);
+}
+
+/* Mods */
+.profiles-row {
+  padding: 8px 0;
+  border-bottom: 1px solid var(--line);
+}
+
+.disabled-item {
+  opacity: 0.65;
+}
+
+/* Rendimiento: salud */
+.health-chart {
+  height: 140px;
+}
+
+.health-chart .hbar.good {
+  fill: var(--grass);
+}
+
+.health-chart .hbar.mid {
+  fill: var(--warn);
+}
+
+.health-chart .hbar.bad,
+.health-chart .crash-dot {
+  fill: var(--redstone);
+}
+
+.health-chart .hbar.none {
+  fill: var(--line-2);
+}
+
+.legend.crash::before {
+  background: var(--redstone);
+}
+
+/* Historial: línea de tiempo */
+.timeline {
+  display: flex;
+  gap: 10px;
+  overflow-x: auto;
+  padding-bottom: 6px;
+}
+
+.timeline-item {
+  flex: 0 0 132px;
+  padding: 4px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel);
+  color: var(--text);
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font: inherit;
+}
+
+.timeline-img {
+  width: 124px;
+  height: 124px;
+  image-rendering: pixelated;
+  border-radius: 4px;
+  background: var(--bg-2);
+  object-fit: cover;
+}
+
+.timeline-date {
+  font-size: 0.72rem;
+  color: var(--muted);
+}
+
+/* Editor del mapa */
+.mapeditor {
+  display: flex;
+  flex-direction: column;
+}
+
+.mapeditor-body {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  gap: 10px;
+}
+
+#map-canvas {
+  flex: 1;
+  min-width: 0;
+  width: 100%;
+  height: 100%;
+  border-radius: 8px;
+  background: var(--bg-2);
+  touch-action: none;
+}
+
+.map-side {
+  width: 300px;
+  flex: 0 0 300px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.zone-item {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+/* Semillas */
+.seed-view {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+}
+
+.seed-image {
+  width: 384px;
+  max-width: 100%;
+  aspect-ratio: 1;
+  image-rendering: pixelated;
+  border-radius: 8px;
+  border: 1px solid var(--line);
+}
+
+/* Explicación de errores */
+.console .line.explainable {
+  cursor: help;
+  text-decoration: underline dotted;
+  text-underline-offset: 3px;
+}
+
+.explain-line {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  white-space: pre-wrap;
+  word-break: break-word;
+  background: var(--bg-2);
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  padding: 8px 10px;
+  max-height: 140px;
+  overflow: auto;
+}
+
+/* Panel del celular */
+.pin {
+  font-family: var(--mono);
+  font-size: 1.2rem;
+  letter-spacing: 0.15em;
+}
+
+/* Recorrido */
+.tour {
+  position: fixed;
+  inset: 0;
+  z-index: 200;
+}
+
+.tour-spot {
+  position: fixed;
+  border-radius: 10px;
+  box-shadow: 0 0 0 9999px rgba(0, 0, 0, 0.55);
+  border: 2px solid var(--diamond);
+  pointer-events: none;
+  transition: all 0.25s ease;
+}
+
+.tour-bubble {
+  position: fixed;
+  max-width: 340px;
+  background: var(--panel);
+  border: 1px solid var(--line-2);
+  border-radius: 12px;
+  padding: 14px;
+  box-shadow: 0 12px 30px rgba(0, 0, 0, 0.45);
+}
+
+/* Accesibilidad */
+.reduce-motion *,
+.reduce-motion *::before,
+.reduce-motion *::after {
+  animation-duration: 0.001ms !important;
+  transition-duration: 0.001ms !important;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .tour-spot {
+    transition: none;
+  }
+}
+
+:root.high-contrast {
+  --bg: #000;
+  --bg-2: #000;
+  --panel: #0a0a0a;
+  --panel-2: #141414;
+  --panel-3: #1e1e1e;
+  --line: #8a8a8a;
+  --line-2: #bdbdbd;
+  --text: #fff;
+  --muted: #e0e0e0;
+  --grass: #7cff5c;
+  --gold: #ffd75e;
+  --redstone: #ff6b5a;
+  --diamond: #6ff7ff;
+}
+
+:root.high-contrast .btn,
+:root.high-contrast .mc-btn,
+:root.high-contrast .item,
+:root.high-contrast .card {
+  border-color: var(--line-2);
+}
+
+@media (max-width: 1000px) {
+  .map-side {
+    display: none;
+  }
+}
+
+.photos-grid .list-empty {
+  grid-column: 1 / -1;
+}

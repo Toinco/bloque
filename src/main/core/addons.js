@@ -7,6 +7,10 @@ const MODRINTH = 'https://api.modrinth.com/v2';
 // Dónde va cada complemento según el tipo de server. Vanilla no acepta ninguno.
 const TARGETS = {
   paper: { loaders: ['paper', 'spigot', 'bukkit'], dir: 'plugins' },
+  purpur: { loaders: ['purpur', 'paper', 'spigot', 'bukkit'], dir: 'plugins' },
+  // Folia reparte el mundo en hilos: solo andan los plugins marcados para Folia.
+  folia: { loaders: ['folia'], dir: 'plugins' },
+  velocity: { loaders: ['velocity'], dir: 'plugins' },
   fabric: { loaders: ['fabric'], dir: 'mods' },
   forge: { loaders: ['forge'], dir: 'mods' },
   neoforge: { loaders: ['neoforge'], dir: 'mods' },
@@ -26,7 +30,9 @@ function supportsAddons(meta) {
 }
 
 async function latestVersion(project, meta, mcVersion = meta.mcVersion, loaders = target(meta).loaders) {
-  const query = `loaders=${encodeURIComponent(JSON.stringify(loaders))}&game_versions=${encodeURIComponent(JSON.stringify([mcVersion]))}`;
+  // Los plugins de Velocity no dependen de la versión de Minecraft.
+  const versionFilter = meta.type === 'velocity' && loaders.includes('velocity') ? '' : `&game_versions=${encodeURIComponent(JSON.stringify([mcVersion]))}`;
+  const query = `loaders=${encodeURIComponent(JSON.stringify(loaders))}${versionFilter}`;
   const versions = await fetchJson(`${MODRINTH}/project/${encodeURIComponent(project)}/version?${query}`);
   return versions.find((v) => v.version_type === 'release') || versions[0] || null;
 }
@@ -68,9 +74,9 @@ function facetsFor(meta, kind) {
   return [
     t.loaders.map((l) => `categories:${l}`),
     [`versions:${meta.mcVersion}`],
-    [meta.type === 'paper' ? 'project_type:plugin' : 'project_type:mod'],
-    ['server_side:required', 'server_side:optional'],
-  ];
+    [t.dir === 'plugins' ? 'project_type:plugin' : 'project_type:mod'],
+    ...(meta.type === 'velocity' ? [] : [['server_side:required', 'server_side:optional']]),
+  ].filter((facet) => !(meta.type === 'velocity' && facet[0].startsWith('versions:')));
 }
 
 // Busca en Modrinth lo que sea compatible con la versión del server.
@@ -91,7 +97,7 @@ async function search(meta, query, kind = 'addon') {
     downloads: h.downloads,
     // Los mods que también corren en el juego tienen que estar instalados en
     // el Minecraft de cada jugador.
-    clientRequired: kind === 'addon' && meta.type !== 'paper' && h.client_side === 'required',
+    clientRequired: kind === 'addon' && target(meta).dir === 'mods' && h.client_side === 'required',
     versions: h.versions || [],
   }));
 }
@@ -117,9 +123,46 @@ async function listInstalled(serverDir, meta) {
     });
 }
 
+// ---------- Activar y desactivar (perfiles de mods) ----------
+//
+// Los desactivados se mueven a "mods-desactivados" (o "plugins-desactivados"):
+// el server no los carga, pero no se borran.
+
+function disabledDir(serverDir, meta) {
+  return path.join(serverDir, `${target(meta).dir}-desactivados`);
+}
+
+async function listDisabled(serverDir, meta) {
+  try {
+    return (await fs.promises.readdir(disabledDir(serverDir, meta))).filter((n) => n.toLowerCase().endsWith('.jar')).sort((a, b) => a.localeCompare(b));
+  } catch {
+    return [];
+  }
+}
+
+async function setEnabled(serverDir, meta, file, on) {
+  if (!/^[^/\\]+\.jar$/i.test(file)) throw new Error('Archivo inválido.');
+  const active = path.join(serverDir, target(meta).dir);
+  const off = disabledDir(serverDir, meta);
+  const [from, to] = on ? [off, active] : [active, off];
+  if (!fs.existsSync(path.join(from, file))) return false;
+  await fs.promises.mkdir(to, { recursive: true });
+  await fs.promises.rename(path.join(from, file), path.join(to, file));
+  return true;
+}
+
+// Deja activos exactamente los archivos de la lista.
+async function applyEnabledSet(serverDir, meta, files) {
+  const want = new Set(files);
+  const active = (await listInstalled(serverDir, meta)).map((m) => m.file);
+  for (const file of active) if (!want.has(file)) await setEnabled(serverDir, meta, file, false);
+  for (const file of await listDisabled(serverDir, meta)) if (want.has(file)) await setEnabled(serverDir, meta, file, true);
+}
+
 async function removeFile(serverDir, meta, file) {
   if (!/^[^/\\]+\.jar$/i.test(file)) throw new Error('Archivo inválido.');
   await fs.promises.rm(path.join(serverDir, target(meta).dir, file), { force: true });
+  await fs.promises.rm(path.join(disabledDir(serverDir, meta), file), { force: true });
 }
 
 // meta.addons guarda, por proyecto, el archivo instalado (versiones viejas de
@@ -249,4 +292,7 @@ module.exports = {
   identifyFiles,
   projectsInfo,
   SKINS_PROJECT,
+  listDisabled,
+  setEnabled,
+  applyEnabledSet,
 };

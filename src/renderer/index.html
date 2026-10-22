@@ -27,6 +27,12 @@
         <button id="update-install" class="mc-btn mc-green block">Actualizar</button>
       </div>
 
+      <div id="mc-update-card" class="update-card mc-update" hidden>
+        <strong>Salió Minecraft <span id="mc-update-version"></span></strong>
+        <span id="mc-update-text" class="muted small"></span>
+        <button id="mc-update-open" class="btn btn-ghost block">Ver detalles</button>
+      </div>
+
       <div class="sidebar-actions">
         <button id="new-server" class="mc-btn mc-green block">+ Nuevo server</button>
         <button id="join-shared" class="btn btn-ghost block">Unirme a uno compartido</button>
@@ -132,11 +138,22 @@
               <button id="copy-bedrock" class="btn btn-ghost">Copiar</button>
             </div>
             <p id="address-check" class="check"></p>
+            <div id="tailscale-row" class="bedrock-row" hidden>
+              <span class="address-label">Si playit falla (Tailscale)</span>
+              <code id="tailscale-text" class="bedrock-text"></code>
+              <button id="copy-tailscale" class="btn btn-ghost">Copiar</button>
+            </div>
           </div>
           <p id="tunnel-error" class="error-text" hidden></p>
           <div id="tunnel-help" class="row" hidden>
             <button id="retry-tunnel" class="btn">Reintentar</button>
             <button id="open-playit" class="btn btn-ghost">Abrir mi cuenta de playit</button>
+          </div>
+          <div id="test-banner" class="banner" hidden>
+            <span class="banner-icon" aria-hidden="true">⚗</span>
+            <span id="test-text"></span>
+            <span class="spacer"></span>
+            <button id="test-apply" class="btn">Aplicar al real</button>
           </div>
           <div class="row friends-row">
             <button id="prepare-client" class="btn" title="Instala en tu Minecraft la misma versión y los mismos mods que el server">Preparar mi Minecraft</button>
@@ -146,10 +163,11 @@
           </div>
         </div>
 
-        <nav class="tabs" role="tablist">
+        <nav class="tabs" role="tablist" aria-label="Secciones del server">
           <button class="tab active" data-tab="console" role="tab"><span class="tab-ico" aria-hidden="true">▤</span>Consola</button>
           <button class="tab" data-tab="chat" role="tab"><span class="tab-ico" aria-hidden="true">✉</span>Chat<span id="chat-unread" class="tab-badge" hidden></span></button>
           <button class="tab" data-tab="people" role="tab"><span class="tab-ico" aria-hidden="true">☺</span>Jugadores</button>
+          <button class="tab" data-tab="group" role="tab"><span class="tab-ico" aria-hidden="true">✿</span>Grupo</button>
           <button class="tab" data-tab="world" role="tab"><span class="tab-ico" aria-hidden="true">◈</span>Mundo</button>
           <button class="tab" data-tab="mods" role="tab"><span class="tab-ico" aria-hidden="true">✦</span><span id="tab-mods-label">Mods</span></button>
           <button class="tab" data-tab="perf" role="tab"><span class="tab-ico" aria-hidden="true">∿</span>Rendimiento</button>
@@ -158,7 +176,7 @@
         </nav>
 
         <!-- Consola -->
-        <div id="tab-console" class="tab-panel console-panel">
+        <div id="tab-console" role="tabpanel" aria-label="console" class="tab-panel console-panel">
           <div class="row console-tools">
             <div id="console-filters" class="segmented" role="group" aria-label="Filtrar mensajes">
               <button data-filter="all" class="active">Todo</button>
@@ -182,7 +200,17 @@
         </div>
 
         <!-- Chat -->
-        <div id="tab-chat" class="tab-panel panel wide" hidden>
+        <div id="tab-chat" role="tabpanel" aria-label="chat" class="tab-panel panel wide" hidden>
+          <div class="filter-bar">
+            <label class="switch-row compact">
+              <span class="switch"><input id="filter-toggle" type="checkbox" /><span class="knob"></span></span>
+              <span>
+                <strong id="filter-title">Filtro de palabras</strong>
+                <span id="filter-sub" class="muted small block"></span>
+              </span>
+            </label>
+            <button id="filter-edit" class="btn btn-ghost">Palabras…</button>
+          </div>
           <p id="chat-note" class="note" hidden></p>
           <div id="chat-log" class="chat-log"></div>
           <form id="chat-form" class="command-form">
@@ -192,7 +220,7 @@
         </div>
 
         <!-- Jugadores -->
-        <div id="tab-people" class="tab-panel panel wide" hidden>
+        <div id="tab-people" role="tabpanel" aria-label="people" class="tab-panel panel wide" hidden>
           <p id="people-lock" class="note" hidden></p>
           <label class="switch-row">
             <span class="switch"><input id="wl-toggle" type="checkbox" /><span class="knob"></span></span>
@@ -248,8 +276,77 @@
           <div id="stats-table" class="table-wrap"></div>
         </div>
 
+        <!-- Grupo -->
+        <div id="tab-group" role="tabpanel" aria-label="group" class="tab-panel panel wide" hidden>
+          <div class="grid-2 group-grid">
+            <div class="card panel">
+              <div class="section-head"><strong>¿Jugamos hoy?</strong><span id="vote-date" class="muted small"></span></div>
+              <div id="vote-slots" class="list"></div>
+              <form id="vote-form" class="row">
+                <input id="vote-time" type="time" value="21:00" class="narrow" aria-label="Hora" />
+                <button class="mc-btn mc-green" type="submit">Quiero jugar a esa hora</button>
+                <button id="vote-clear" type="button" class="btn btn-ghost" hidden>Sacar mi voto</button>
+              </form>
+              <p class="muted small">Cuando la mitad del grupo elige la misma hora, Bloque avisa a todos (y en Discord). Desde Discord también se vota con /votar.</p>
+            </div>
+            <div class="card panel">
+              <div class="section-head"><strong>Agenda</strong></div>
+              <div id="agenda-list" class="list"></div>
+              <form id="agenda-form" class="panel">
+                <input id="agenda-title" type="text" maxlength="80" placeholder="Partida (por ejemplo: matar al dragón)" />
+                <input id="agenda-at" type="datetime-local" aria-label="Día y hora" />
+                <div class="row">
+                  <label class="check-inline"><input id="agenda-auto" type="checkbox" /> Prender el server solo a esa hora (en esta compu)</label>
+                  <span class="spacer"></span>
+                  <button class="mc-btn mc-green" type="submit">Agendar</button>
+                </div>
+              </form>
+              <p class="muted small">Recordatorio en la compu 15 minutos antes y a la hora, y en Discord si está conectado.</p>
+            </div>
+          </div>
+
+          <div class="card panel">
+            <div class="section-head"><strong>Modo fiesta</strong><span id="party-status" class="muted small"></span></div>
+            <div id="party-grid" class="type-grid party-grid"></div>
+            <button id="party-stop" class="btn btn-danger self-start" hidden>Terminar el evento</button>
+          </div>
+
+          <div class="card panel">
+            <div class="section-head"><strong>Fotos del grupo</strong><button id="photos-folder" class="btn btn-ghost">Abrir carpeta</button></div>
+            <p class="muted small">Las capturas que sacan con F2 en el perfil de "Preparar mi Minecraft" (y las que sacás vos mientras el server está prendido) se guardan solas acá. En los servers compartidos, las ven todos.</p>
+            <div id="photos-grid" class="photos-grid"></div>
+          </div>
+
+          <div class="card panel">
+            <div class="section-head"><strong>Compus del grupo</strong></div>
+            <p id="computers-note" class="muted small"></p>
+            <div id="computers-list" class="list"></div>
+          </div>
+
+          <div class="card panel">
+            <div class="section-head"><strong>Bienvenida y reglas</strong><span id="welcome-saved" class="muted small"></span></div>
+            <label class="switch-row compact">
+              <span class="switch"><input id="welcome-on" type="checkbox" /><span class="knob"></span></span>
+              <span><strong>Saludar al que entra</strong><span class="muted small block">Escribí {jugador} para poner su nombre.</span></span>
+            </label>
+            <input id="welcome-message" type="text" maxlength="200" placeholder="¡Hola {jugador}! Bienvenido al server." />
+            <textarea id="welcome-rules" rows="4" maxlength="1500" placeholder="Una regla por línea. Por ejemplo:&#10;No romper las casas de los demás&#10;Nada de trampas"></textarea>
+            <div class="row">
+              <label class="check-inline"><input id="welcome-once" type="checkbox" checked /> Mostrar las reglas solo la primera vez</label>
+              <span class="spacer"></span>
+              <button id="welcome-save" class="mc-btn mc-green">Guardar</button>
+            </div>
+          </div>
+
+          <div class="card panel">
+            <div class="section-head"><strong>Moderación</strong><button id="modlog-refresh" class="btn btn-ghost">Actualizar</button></div>
+            <p class="muted small">Para avisar, silenciar o banear a alguien un rato, tocá su nombre en Jugadores.</p>
+            <div id="modlog-list" class="list activity"></div>
+          </div>
+        </div>
+
         <!-- Mundo -->
-        <div id="tab-world" class="tab-panel panel wide" hidden>
+        <div id="tab-world" role="tabpanel" aria-label="world" class="tab-panel panel wide" hidden>
           <p id="world-lock" class="note" hidden></p>
           <div class="card world-card">
             <div class="section-head">
@@ -310,6 +407,15 @@
 
           <div class="card panel">
             <div class="section-head">
+              <strong>Mapa, zonas y borde</strong>
+              <span id="mapeditor-status" class="muted small"></span>
+            </div>
+            <p class="muted small">El mapa visto desde arriba, dibujado por Bloque. Ahí marcás el spawn, el borde del mundo y las zonas protegidas (los que no tienen permiso pueden mirar pero no romper ni poner bloques).</p>
+            <button id="mapeditor-open" class="mc-btn mc-stone self-start">Abrir el mapa</button>
+          </div>
+
+          <div class="card panel">
+            <div class="section-head">
               <strong>Mundos de este server</strong>
               <button id="world-new-toggle" class="btn btn-ghost">+ Mundo nuevo</button>
             </div>
@@ -323,6 +429,7 @@
                 <option value="amplified">Amplificado</option>
               </select>
               <button class="mc-btn mc-green" type="submit">Crear</button>
+              <button id="seed-open" class="btn btn-ghost" type="button">Buscar semilla con vista previa…</button>
             </form>
             <div id="world-list" class="list"></div>
           </div>
@@ -334,6 +441,7 @@
             <div class="row">
               <button id="import-folder" class="btn">Desde una carpeta…</button>
               <button id="import-zip" class="btn">Desde un .zip…</button>
+              <button id="import-bedrock" class="btn">Desde Bedrock (.mcworld)…</button>
               <label class="check-inline"><input id="import-as-new" type="checkbox" /> Agregarlo como un mundo más (sin reemplazar)</label>
             </div>
           </div>
@@ -343,6 +451,25 @@
             <div class="row">
               <button id="export-saves" class="mc-btn mc-stone">Mandarlo a mi Minecraft</button>
               <button id="export-zip" class="btn">Guardar como .zip…</button>
+              <button id="export-bedrock" class="btn">Para Bedrock (.mcworld)…</button>
+            </div>
+          </div>
+
+          <div class="card panel">
+            <strong>Reiniciar el Nether o el End</strong>
+            <p class="muted small">Vuelven a generarse nuevos (con el dragón, en el caso del End) sin tocar el mundo normal. Antes se hace un backup.</p>
+            <div class="row">
+              <button id="reset-nether" class="btn">Reiniciar el Nether</button>
+              <button id="reset-end" class="btn">Reiniciar el End</button>
+            </div>
+          </div>
+
+          <div class="card panel">
+            <div class="section-head"><strong>Achicar el mundo</strong><span id="prune-status" class="muted small"></span></div>
+            <p class="muted small">Borra los chunks que se generaron pero donde nadie estuvo más de 30 segundos (por ejemplo, de volar rápido). Si alguien vuelve, se generan de nuevo. Nunca toca el spawn ni las zonas protegidas.</p>
+            <div class="row">
+              <button id="prune-scan" class="btn">Ver cuánto se libera</button>
+              <button id="prune-run" class="mc-btn mc-red" hidden>Borrar esos chunks</button>
             </div>
           </div>
 
@@ -393,7 +520,7 @@
         </div>
 
         <!-- Mods / plugins / datapacks / texturas -->
-        <div id="tab-mods" class="tab-panel panel wide" hidden>
+        <div id="tab-mods" role="tabpanel" aria-label="mods" class="tab-panel panel wide" hidden>
           <div id="mods-kinds" class="segmented" role="group">
             <button data-kind="addon" class="active" id="kind-addon">Mods</button>
             <button data-kind="datapack">Datapacks</button>
@@ -404,6 +531,16 @@
             (plugins) o con Fabric, Forge o NeoForge (mods).
           </p>
           <div id="mods-body" class="panel">
+            <div id="modprofiles-row" class="row profiles-row" hidden>
+              <span class="field-label">Perfil</span>
+              <select id="modprofile-select" class="narrow"></select>
+              <input id="modprofile-name-input" type="text" maxlength="30" placeholder="Nombre del perfil nuevo" class="narrow" />
+              <button id="modprofile-save" class="btn btn-ghost">Guardar los activos como perfil</button>
+              <button id="modprofile-delete" class="btn btn-ghost" hidden>Borrar perfil</button>
+              <span class="spacer"></span>
+              <button id="mods-check" class="btn">Revisar conflictos</button>
+            </div>
+            <div id="mods-check-results" class="findings"></div>
             <div class="section-head">
               <strong id="mods-installed-title">Instalados</strong>
               <div class="row">
@@ -424,7 +561,7 @@
         </div>
 
         <!-- Rendimiento -->
-        <div id="tab-perf" class="tab-panel panel wide" hidden>
+        <div id="tab-perf" role="tabpanel" aria-label="perf" class="tab-panel panel wide" hidden>
           <p id="perf-off" class="note" hidden>Prendé el server para ver cómo anda.</p>
           <div class="perf-stats">
             <div class="stat"><span class="stat-label">TPS</span><span id="perf-tps" class="stat-value">—</span><span id="perf-tps-sub" class="stat-sub">20 es perfecto</span></div>
@@ -443,18 +580,35 @@
           </div>
           <div class="row">
             <button id="lag-find" class="mc-btn mc-green">Buscar qué causa el lag</button>
+            <button id="spark-find" class="btn" title="Mide 40 segundos con spark y dice qué mod o plugin usa más tiempo">¿Qué mod o plugin?</button>
             <button id="optimize" class="btn">Optimizar para esta compu</button>
           </div>
           <div id="lag-results" class="findings"></div>
+
+          <div class="card panel">
+            <div class="section-head"><strong>Probar versiones de Java</strong><span id="javatune-status" class="muted small"></span></div>
+            <p class="muted small">Cada vez que prendés el server, Bloque prueba una configuración distinta (Java más nuevo, otro manejo de memoria) y mide cuánto tarda cada tick mientras juegan. Cuando probó todas, se queda con la más rápida.</p>
+            <div id="javatune-list" class="list"></div>
+            <div class="row">
+              <button id="javatune-toggle" class="mc-btn mc-green">Empezar la prueba</button>
+              <button id="javatune-reset" class="btn btn-ghost" hidden>Volver a la normal</button>
+            </div>
+          </div>
+
+          <div class="card panel">
+            <div class="section-head"><strong>Salud de los últimos 30 días</strong><span id="health-summary" class="muted small"></span></div>
+            <svg id="health-chart" class="chart health-chart" viewBox="0 0 600 140" preserveAspectRatio="none" role="img" aria-label="TPS promedio por día"></svg>
+            <div class="chart-legend"><span class="legend tps">TPS promedio</span><span class="legend crash">Caídas</span><span class="spacer"></span><span class="muted small">Cada barra es un día</span></div>
+          </div>
         </div>
 
         <!-- Historial: backups, versiones compartidas y actividad -->
-        <div id="tab-backups" class="tab-panel panel wide" hidden>
+        <div id="tab-backups" role="tabpanel" aria-label="backups" class="tab-panel panel wide" hidden>
           <label class="switch-row">
             <span class="switch"><input id="backup-auto" type="checkbox" /><span class="knob"></span></span>
             <span>
               <strong>Hacer un backup cada vez que apagás el server</strong>
-              <span class="muted small block">Se guardan los últimos 10. Los que hagas a mano no se borran solos.</span>
+              <span class="muted small block">Son incrementales: cada uno guarda solo lo que cambió, así entran cientos (se guardan los últimos 200 automáticos). Los que hagas a mano no se borran solos.</span>
             </span>
           </label>
           <div class="row">
@@ -462,7 +616,19 @@
             <button id="backup-folder" class="btn btn-ghost">Abrir carpeta de backups</button>
             <span id="backup-status" class="muted small"></span>
           </div>
+          <div id="timeline" class="timeline" hidden></div>
           <div id="backup-list" class="list"></div>
+
+          <div class="card panel">
+            <div class="section-head"><strong>Backups en la nube</strong><span id="cloud-status" class="muted small"></span></div>
+            <p id="cloud-text" class="muted small">Además de en esta compu, Bloque puede copiar los backups a una carpeta de Google Drive, Dropbox, OneDrive o iCloud. Solo copia lo que cambió.</p>
+            <div class="row">
+              <button id="cloud-set" class="btn">Elegir carpeta de la nube…</button>
+              <button id="cloud-now" class="btn btn-ghost" hidden>Copiar ahora</button>
+              <button id="cloud-off" class="btn btn-ghost" hidden>Dejar de copiar</button>
+            </div>
+            <div id="cloud-list" class="list"></div>
+          </div>
 
           <div id="versions-section" class="panel" hidden>
             <div class="section-head">
@@ -480,7 +646,7 @@
         </div>
 
         <!-- Ajustes -->
-        <div id="tab-settings" class="tab-panel panel" hidden>
+        <div id="tab-settings" role="tabpanel" aria-label="settings" class="tab-panel panel" hidden>
           <label class="field">
             <span class="field-label">Nombre</span>
             <input id="set-name" type="text" maxlength="40" />
@@ -556,6 +722,61 @@
             <span id="automation-saved" class="muted small"></span>
           </div>
 
+          <div class="card panel">
+            <strong>Discord: bot de dos vías</strong>
+            <p class="muted small">Con un bot propio, el chat del juego aparece en un canal de Discord y al revés, y desde Discord se usa /prender, /apagar, /estado y /votar. <button id="bot-help" class="link-btn">¿Cómo lo creo?</button></p>
+            <div class="grid-2">
+              <label class="field"><span class="field-label">Token del bot</span><input id="bot-token" type="password" spellcheck="false" autocomplete="off" placeholder="Pegá el token" /></label>
+              <label class="field"><span class="field-label">ID del canal</span><input id="bot-channel" type="text" spellcheck="false" placeholder="123456789012345678" /></label>
+            </div>
+            <label id="bot-share-row" class="check-inline"><input id="bot-share" type="checkbox" checked /> Compartir el bot con los que tienen la carpeta (así lo usa el que prenda el server)</label>
+            <div class="row">
+              <button id="bot-save" class="mc-btn mc-green">Conectar bot</button>
+              <button id="bot-invite" class="btn btn-ghost" hidden>Invitarlo a mi Discord</button>
+              <button id="bot-remove" class="btn btn-ghost" hidden>Sacar el bot</button>
+              <span id="bot-status" class="muted small"></span>
+            </div>
+          </div>
+
+          <div class="card panel">
+            <strong>Avisos al celular</strong>
+            <p class="muted small">Con la app gratis <strong>ntfy</strong> (Android y iPhone) te llega un aviso cuando se prende el server, cuando entra alguien o cuando se arma partida.</p>
+            <div id="ntfy-on" class="panel" hidden>
+              <p class="small">En ntfy tocá "+" y suscribite a: <code id="ntfy-topic" class="inline-code"></code></p>
+              <p class="muted small">Para prenderlo desde el celu: publicá <code>prender</code> en <code id="ntfy-control" class="inline-code"></code> (tiene que estar activado "Responder a pedidos para prender" en los ajustes de la app, en la compu que lo va a prender).</p>
+            </div>
+            <div class="row">
+              <button id="ntfy-setup" class="mc-btn mc-green">Activar avisos al celular</button>
+              <button id="ntfy-copy" class="btn btn-ghost" hidden>Copiar el tema</button>
+              <button id="ntfy-test" class="btn btn-ghost" hidden>Probar</button>
+              <button id="ntfy-off" class="btn btn-ghost" hidden>Desactivar</button>
+            </div>
+          </div>
+
+          <div class="card panel">
+            <strong>Prender al entrar</strong>
+            <label class="switch-row compact">
+              <span class="switch"><input id="wake-toggle" type="checkbox" /><span class="knob"></span></span>
+              <span>
+                <strong>Despertar este server cuando un amigo intenta entrar</strong>
+                <span class="muted small block">Con el server apagado y Bloque abierto, en la lista del juego aparece "dormido". Cuando alguien entra, Bloque lo prende solo y le pide que vuelva a entrar en un minuto. Solo un server por compu.</span>
+              </span>
+            </label>
+          </div>
+
+          <div id="network-card" class="card panel" hidden>
+            <strong>Servers de esta red</strong>
+            <p class="muted small">Todos se prenden juntos detrás de Velocity. Adentro del juego se pasa de uno a otro con /server nombre.</p>
+            <div id="network-members" class="list"></div>
+            <div class="row"><button id="network-save" class="mc-btn mc-green">Guardar la red</button></div>
+          </div>
+
+          <div class="card panel">
+            <strong>Modo prueba</strong>
+            <p class="muted small">Hace una copia de este server (con el mundo) para probar mods o una versión nueva sin riesgo. Si anda bien, desde la copia tocás "Aplicar al real" y se pasan los mods, plugins, configuración y versión (el mundo del real no se toca; antes se hace un backup).</p>
+            <button id="clone-server" class="btn self-start">Hacer una copia de prueba</button>
+          </div>
+
           <div class="card share-card">
             <div class="share-head">
               <span class="banner-icon" aria-hidden="true">⇄</span>
@@ -583,6 +804,7 @@
                 compu: la carpeta compartida no se toca.
               </p>
               <button id="share-invite" class="btn self-start">Invitar con un código</button>
+              <button id="share-relocate" class="btn btn-ghost self-start" hidden>Buscar la carpeta en esta compu</button>
             </div>
           </div>
 
@@ -598,12 +820,13 @@
 
     <!-- Crear server -->
     <div id="modal-create" class="modal" hidden>
-      <form id="create-form" class="dialog">
+      <form id="create-form" class="dialog" role="dialog" aria-modal="true">
         <h2 class="pixel-title">Nuevo server</h2>
         <div id="create-modes" class="segmented" role="group">
           <button type="button" data-mode="blank" class="active">De cero</button>
           <button type="button" data-mode="template">Plantilla</button>
           <button type="button" data-mode="modpack">Modpack</button>
+          <button type="button" data-mode="network">Red</button>
         </div>
 
         <div id="create-fields" class="panel">
@@ -673,7 +896,7 @@
 
     <!-- Unirse -->
     <div id="modal-join" class="modal" hidden>
-      <form id="join-form" class="dialog dialog-narrow">
+      <form id="join-form" class="dialog dialog-narrow" role="dialog" aria-modal="true">
         <h2 class="pixel-title">Unirme a un server</h2>
         <p class="muted">
           Primero aceptá la carpeta que te compartieron en Google Drive, Dropbox, OneDrive o iCloud, y esperá a que aparezca en tu
@@ -691,7 +914,7 @@
 
     <!-- Invitar -->
     <div id="modal-invite" class="modal" hidden>
-      <div class="dialog dialog-narrow">
+      <div class="dialog dialog-narrow" role="dialog" aria-modal="true">
         <h2 class="pixel-title">Invitar amigos</h2>
         <p class="muted">Compartí la carpeta del server con tu amigo desde Google Drive (o la app que uses) y pasale este código:</p>
         <div class="invite-code" id="invite-code"></div>
@@ -706,7 +929,7 @@
 
     <!-- Diagnóstico -->
     <div id="modal-diagnose" class="modal" hidden>
-      <div class="dialog">
+      <div class="dialog" role="dialog" aria-modal="true">
         <h2 class="pixel-title">Diagnóstico</h2>
         <div id="diagnose-results" class="findings"></div>
         <div class="dialog-actions">
@@ -718,7 +941,7 @@
 
     <!-- Espacio en disco -->
     <div id="modal-disk" class="modal" hidden>
-      <div class="dialog">
+      <div class="dialog" role="dialog" aria-modal="true">
         <h2 class="pixel-title">Espacio en disco</h2>
         <p id="disk-free" class="muted"></p>
         <div id="disk-bars" class="disk-bars"></div>
@@ -742,7 +965,7 @@
 
     <!-- Ajustes de la app -->
     <div id="modal-app" class="modal" hidden>
-      <div class="dialog">
+      <div class="dialog" role="dialog" aria-modal="true">
         <h2 class="pixel-title">Ajustes de Bloque</h2>
         <div class="field">
           <span class="field-label">Tema</span>
@@ -760,6 +983,52 @@
           <label class="check-row"><input id="app-share-updates" type="checkbox" /> Pasarle mi versión de Bloque a mis amigos</label>
           <label class="check-row"><input id="app-auto-updates" type="checkbox" /> Instalar actualizaciones solo (con los servers apagados)</label>
         </div>
+        <div class="field">
+          <span class="field-label">Accesibilidad</span>
+          <div class="row">
+            <div id="font-scale" class="segmented small" role="group" aria-label="Tamaño de letra">
+              <button data-scale="1">Letra normal</button>
+              <button data-scale="1.15">Grande</button>
+              <button data-scale="1.3">Muy grande</button>
+            </div>
+          </div>
+          <div class="toggle-grid">
+            <label class="check-row"><input id="app-contrast" type="checkbox" /> Alto contraste</label>
+            <label class="check-row"><input id="app-motion" type="checkbox" /> Menos animaciones</label>
+            <label class="check-row"><input id="app-tutorials" type="checkbox" /> Mostrar el recorrido de cada pestaña la primera vez</label>
+          </div>
+        </div>
+        <div class="toggle-grid">
+          <label class="check-row"><input id="app-remote" type="checkbox" /> Responder a pedidos para prender desde Discord o el celular (en esta compu)</label>
+          <label class="check-row"><input id="app-handoff" type="checkbox" /> Aceptar que otra compu del grupo me pase el server prendido</label>
+          <label class="check-row"><input id="app-photos" type="checkbox" /> Juntar mis capturas del juego en la galería del grupo</label>
+          <label class="check-row"><input id="app-beta" type="checkbox" /> Probar las versiones beta de Bloque antes que nadie</label>
+        </div>
+        <div class="card panel">
+          <strong>Panel para el celular</strong>
+          <p class="muted small">Abrí esta dirección en el navegador del celular (en el mismo WiFi) para ver el estado, leer el chat y prender o apagar el server.</p>
+          <label class="switch-row compact">
+            <span class="switch"><input id="web-toggle" type="checkbox" /><span class="knob"></span></span>
+            <span><strong>Activar el panel</strong><span id="web-info" class="muted small block"></span></span>
+          </label>
+          <div id="web-details" class="row" hidden>
+            <code id="web-url" class="inline-code"></code>
+            <span class="muted small">Código:</span><strong id="web-pin" class="pin"></strong>
+            <button id="web-pin-new" class="btn btn-ghost">Código nuevo</button>
+          </div>
+          <p id="web-tailscale" class="muted small"></p>
+        </div>
+        <div class="card panel">
+          <strong>Pasar Bloque a otra compu</strong>
+          <div class="toggle-grid">
+            <label class="check-row"><input id="export-worlds" type="checkbox" /> Llevar también los mundos</label>
+            <label class="check-row"><input id="export-backups" type="checkbox" /> Llevar también los backups</label>
+          </div>
+          <div class="row">
+            <button id="app-export" class="btn">Exportar configuración…</button>
+            <button id="app-import" class="btn">Importar…</button>
+          </div>
+        </div>
         <label class="field">
           <span class="field-label">Clave de CurseForge <span class="muted small">(opcional, para buscar modpacks de ahí)</span></span>
           <div class="row">
@@ -771,6 +1040,7 @@
           <button id="app-disk" class="btn">Espacio en disco…</button>
           <button id="app-wizard" class="btn">Ver el paso a paso</button>
           <button id="app-shortcuts" class="btn">Atajos de teclado</button>
+          <button id="app-signing" class="btn btn-ghost">¿Por qué aparece una advertencia al abrir?</button>
         </div>
         <p id="app-about" class="muted small"></p>
         <div class="dialog-actions">
@@ -781,7 +1051,7 @@
 
     <!-- Atajos -->
     <div id="modal-shortcuts" class="modal" hidden>
-      <div class="dialog dialog-narrow">
+      <div class="dialog dialog-narrow" role="dialog" aria-modal="true">
         <h2 class="pixel-title">Atajos de teclado</h2>
         <dl id="shortcut-list" class="shortcut-list"></dl>
         <div class="dialog-actions">
@@ -818,7 +1088,7 @@
     </div>
 
     <div id="modal-eula" class="modal" hidden>
-      <div class="dialog dialog-narrow">
+      <div class="dialog dialog-narrow" role="dialog" aria-modal="true">
         <h2 class="pixel-title">Licencia de Minecraft</h2>
         <p>Para prender un server, Mojang pide que aceptes su acuerdo de licencia (EULA). Es un acuerdo entre vos y Mojang.</p>
         <button id="eula-read" class="btn btn-ghost self-start">Leer el EULA de Minecraft</button>
@@ -830,12 +1100,212 @@
     </div>
 
     <div id="modal-confirm" class="modal" hidden>
-      <div class="dialog dialog-narrow">
+      <div class="dialog dialog-narrow" role="dialog" aria-modal="true">
         <h2 id="confirm-title" class="pixel-title"></h2>
         <p id="confirm-text" class="pre-line"></p>
         <div class="dialog-actions">
           <button id="confirm-cancel" class="btn btn-ghost">Cancelar</button>
           <button id="confirm-ok" class="mc-btn mc-red"></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Perfil de un jugador -->
+    <div id="modal-profile" class="modal" hidden>
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="profile-name">
+        <div class="profile-head">
+          <canvas id="profile-skin" class="profile-skin" width="8" height="8" aria-hidden="true"></canvas>
+          <div>
+            <h2 id="profile-name" class="pixel-title"></h2>
+            <span id="profile-sub" class="muted small"></span>
+          </div>
+        </div>
+        <div id="profile-stats" class="perf-stats"></div>
+        <div class="field">
+          <span class="field-label">Lo invitó</span>
+          <div class="row"><input id="profile-invited" type="text" maxlength="40" placeholder="Nadie anotado" class="grow" /><button id="profile-invited-save" class="btn btn-ghost">Guardar</button></div>
+        </div>
+        <strong>Logros del grupo</strong>
+        <div id="profile-achievements" class="achievements"></div>
+        <strong>Moderación</strong>
+        <div class="row">
+          <button id="mod-warn" class="btn">Avisar</button>
+          <select id="mod-minutes" class="narrow" aria-label="Por cuánto tiempo">
+            <option value="10">10 minutos</option>
+            <option value="60" selected>1 hora</option>
+            <option value="1440">1 día</option>
+            <option value="10080">1 semana</option>
+          </select>
+          <button id="mod-mute" class="btn">Silenciar</button>
+          <button id="mod-kick" class="btn">Echar</button>
+          <button id="mod-ban" class="btn btn-danger">Banear por ese tiempo</button>
+        </div>
+        <p id="profile-mod-state" class="muted small"></p>
+        <div id="profile-history" class="list activity"></div>
+        <div class="dialog-actions"><button id="profile-close" class="mc-btn mc-stone">Listo</button></div>
+      </div>
+    </div>
+
+    <!-- Editor del mapa -->
+    <div id="modal-mapeditor" class="modal map-modal" hidden>
+      <div class="map-frame-wrap mapeditor" role="dialog" aria-modal="true" aria-label="Mapa del mundo">
+        <div class="map-bar">
+          <strong class="pixel-title">Mapa</strong>
+          <div id="map-tools" class="segmented small" role="group" aria-label="Herramienta">
+            <button data-tool="move" class="active">Mover</button>
+            <button data-tool="spawn">Poner el spawn</button>
+            <button data-tool="border">Dibujar el borde</button>
+            <button data-tool="zone">Nueva zona</button>
+          </div>
+          <span id="map-coords" class="muted small"></span>
+          <span class="spacer"></span>
+          <button id="map-zoom-out" class="icon-btn" aria-label="Alejar">−</button>
+          <button id="map-zoom-in" class="icon-btn" aria-label="Acercar">+</button>
+          <button id="mapeditor-close" class="mc-btn mc-stone">Cerrar</button>
+        </div>
+        <div class="mapeditor-body">
+          <canvas id="map-canvas" tabindex="0" aria-label="Mapa: arrastrá para moverte, flechas para mover, + y − para el zoom"></canvas>
+          <aside class="map-side">
+            <div class="panel">
+              <strong>Spawn</strong>
+              <span id="map-spawn" class="muted small"></span>
+            </div>
+            <div class="panel">
+              <strong>Borde del mundo</strong>
+              <span id="map-border" class="muted small"></span>
+              <button id="map-border-off" class="btn btn-ghost self-start">Sin borde</button>
+            </div>
+            <div class="panel">
+              <strong>Zonas protegidas</strong>
+              <div id="map-zones" class="list"></div>
+              <button id="map-zones-save" class="mc-btn mc-green self-start">Guardar zonas</button>
+            </div>
+            <p id="map-note" class="muted small"></p>
+          </aside>
+        </div>
+      </div>
+    </div>
+
+    <!-- Semillas -->
+    <div id="modal-seed" class="modal" hidden>
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="seed-title">
+        <h2 id="seed-title" class="pixel-title">Elegir semilla</h2>
+        <p class="muted small">Bloque genera un pedacito del mundo con esa semilla (384 × 384 bloques alrededor del centro) y te lo muestra antes de crearlo. Tarda entre medio minuto y dos.</p>
+        <div class="row">
+          <input id="seed-input" type="text" maxlength="64" placeholder="Semilla (número o palabra)" class="grow" />
+          <button id="seed-random" class="btn btn-ghost">Al azar</button>
+          <select id="seed-type" class="narrow" aria-label="Tipo de mundo">
+            <option value="normal">Normal</option>
+            <option value="large_biomes">Biomas grandes</option>
+            <option value="amplified">Amplificado</option>
+          </select>
+          <button id="seed-preview" class="mc-btn mc-stone">Ver</button>
+        </div>
+        <div class="seed-view">
+          <img id="seed-image" class="seed-image" alt="Vista previa del mundo" hidden />
+          <p id="seed-status" class="muted small"></p>
+        </div>
+        <div class="dialog-actions">
+          <button id="seed-cancel" class="btn btn-ghost">Cerrar</button>
+          <button id="seed-use" class="mc-btn mc-green" disabled>Usar esta semilla</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Filtro de palabras -->
+    <div id="modal-filter" class="modal" hidden>
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="filter-modal-title">
+        <h2 id="filter-modal-title" class="pixel-title">Filtro de palabras</h2>
+        <p class="muted small">Ya trae los insultos y groserías más comunes (en español e inglés). Acá podés sumar otras o permitir alguna. Se compara palabra por palabra: "computadora" no salta por contener otra palabra.</p>
+        <label class="field"><span class="field-label">Palabras extra (una por línea)</span><textarea id="filter-extra" rows="4"></textarea></label>
+        <label class="field"><span class="field-label">Palabras permitidas (no se tapan)</span><textarea id="filter-allow" rows="2"></textarea></label>
+        <label id="filter-action-row" class="field">
+          <span class="field-label">En este server (sin plugins) no se puede tapar lo que se escribe en el juego. Cuando alguien escribe una palabra prohibida:</span>
+          <select id="filter-action">
+            <option value="avisar">Avisarle (mensaje en rojo)</option>
+            <option value="echar">Echarlo del server</option>
+            <option value="nada">Nada (solo se tapa en la app y en Discord)</option>
+          </select>
+        </label>
+        <div class="dialog-actions">
+          <button id="filter-cancel" class="btn btn-ghost">Cancelar</button>
+          <button id="filter-save" class="mc-btn mc-green">Guardar</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Resultados genéricos (conflictos de mods, spark…) -->
+    <div id="modal-findings" class="modal" hidden>
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="findings-title">
+        <h2 id="findings-title" class="pixel-title"></h2>
+        <div id="findings-body" class="findings"></div>
+        <div class="dialog-actions" id="findings-actions">
+          <button id="findings-close" class="mc-btn mc-stone">Listo</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Preparar mi Minecraft -->
+    <div id="modal-prepare" class="modal" hidden>
+      <div class="dialog dialog-narrow" role="dialog" aria-modal="true" aria-labelledby="prepare-title">
+        <h2 id="prepare-title" class="pixel-title">Preparar mi Minecraft</h2>
+        <p id="prepare-text" class="pre-line"></p>
+        <div id="prepare-extras" class="panel">
+          <strong>Extras para tu juego (opcional)</strong>
+          <label class="check-row"><input id="prep-sodium" type="checkbox" /> Sodium: muchos más FPS</label>
+          <label class="check-row"><input id="prep-iris" type="checkbox" /> Iris: para usar shaders</label>
+          <select id="prep-shader" aria-label="Shader">
+            <option value="">Sin shader por ahora</option>
+          </select>
+          <p class="muted small">Los shaders necesitan una compu con buena placa de video. Se prenden y apagan en el juego con la tecla K.</p>
+        </div>
+        <div class="dialog-actions">
+          <button id="prepare-cancel" class="btn btn-ghost">Cancelar</button>
+          <button id="prepare-go" class="mc-btn mc-green">Preparar</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- ¿Qué significa este error? -->
+    <div id="modal-explain" class="modal" hidden>
+      <div class="dialog dialog-narrow" role="dialog" aria-modal="true" aria-labelledby="explain-title">
+        <h2 id="explain-title" class="pixel-title">¿Qué significa esto?</h2>
+        <pre id="explain-line" class="explain-line"></pre>
+        <p id="explain-text" class="pre-line"></p>
+        <div class="dialog-actions">
+          <button id="explain-action" class="btn" hidden></button>
+          <button id="explain-close" class="mc-btn mc-stone">Entendido</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Red nueva -->
+    <div id="modal-network" class="modal" hidden>
+      <form id="network-form" class="dialog" role="dialog" aria-modal="true" aria-labelledby="network-title">
+        <h2 id="network-title" class="pixel-title">Red de servers</h2>
+        <p class="muted small">Una sola dirección para todos: entrás al primero y te pasás a los demás con /server nombre (por ejemplo lobby, survival y creativo). Usa Velocity. Todos se prenden juntos en esta compu, así que hace falta memoria para todos.</p>
+        <label class="field"><span class="field-label">Nombre</span><input id="network-name" type="text" maxlength="40" placeholder="Mi red" /></label>
+        <span class="field-label">Servers de la red (Paper, Purpur, Folia o Fabric, de esta compu)</span>
+        <div id="network-candidates" class="list"></div>
+        <label class="check-row"><input id="network-offline" type="checkbox" /> Dejar entrar cuentas no premium</label>
+        <p id="network-error" class="error-text" hidden></p>
+        <div class="dialog-actions">
+          <button id="network-cancel" type="button" class="btn btn-ghost">Cancelar</button>
+          <button class="mc-btn mc-green" type="submit">Crear la red</button>
+        </div>
+      </form>
+    </div>
+
+    <!-- Recorrido de cada pestaña -->
+    <div id="tour" class="tour" hidden>
+      <div id="tour-spot" class="tour-spot"></div>
+      <div id="tour-bubble" class="tour-bubble" role="dialog" aria-live="polite">
+        <p id="tour-text"></p>
+        <div class="row">
+          <span id="tour-count" class="muted small"></span>
+          <span class="spacer"></span>
+          <button id="tour-skip" class="btn btn-ghost">Saltear</button>
+          <button id="tour-next" class="mc-btn mc-green">Siguiente</button>
         </div>
       </div>
     </div>
@@ -848,11 +1318,15 @@
       </div>
     </div>
 
-    <div id="toast" class="toast" hidden></div>
+    <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
     <script src="pixels.js"></script>
     <script src="ui.js"></script>
     <script src="app.js"></script>
     <script src="tabs.js"></script>
+    <script src="explain.js"></script>
+    <script src="features.js"></script>
+    <script src="mapeditor.js"></script>
+    <script src="tour.js"></script>
     <script src="modals.js"></script>
   </body>
 </html>

@@ -53,9 +53,18 @@ function hashFile(file) {
   });
 }
 
+// Qué carpetas de primer nivel entran: un Set con las que se saltean, o
+// { only: Set } con las únicas que entran (los backups solo llevan los mundos).
+function topFilter(spec) {
+  if (spec && spec.only) return (name) => spec.only.has(name);
+  const skip = spec || new Set();
+  return (name) => !skip.has(name);
+}
+
 // Recorre la carpeta del server y devuelve { rutaRelativa: { size, mtimeMs } },
 // salteando lo que no se sincroniza.
 async function walk(root, skipTop) {
+  const included = topFilter(skipTop);
   const files = {};
   const stack = [''];
   while (stack.length) {
@@ -68,7 +77,7 @@ async function walk(root, skipTop) {
     }
     for (const entry of entries) {
       const childRel = rel ? `${rel}/${entry.name}` : entry.name;
-      if (!rel && skipTop.has(entry.name)) continue;
+      if (!rel && !included(entry.name)) continue;
       if (entry.name === 'session.lock' || entry.name.endsWith('.part') || entry.name === '.DS_Store') continue;
       if (entry.isDirectory()) stack.push(childRel);
       else if (entry.isFile()) {
@@ -82,7 +91,7 @@ async function walk(root, skipTop) {
 
 class SyncCache {
   constructor(dataDir, id) {
-    this.file = path.join(dataDir, 'sync-cache', `${id}.json`);
+    this.file = path.join(dataDir, 'sync-cache', `${String(id).replace(/[^\w.-]/g, '_')}.json`);
     this.data = null;
   }
 
@@ -287,9 +296,24 @@ class SyncStore {
     const conflicts = names.filter((n) => n.startsWith('conflicto-')).sort();
     for (const old of numbered.slice(0, Math.max(0, numbered.length - KEEP_VERSIONS))) await fs.promises.rm(path.join(dir, old), { force: true });
     for (const old of conflicts.slice(0, Math.max(0, conflicts.length - 5))) await fs.promises.rm(path.join(dir, old), { force: true });
+    await this.gc(folder);
+  }
 
+  async removeManifest(folder, name) {
+    await fs.promises.rm(path.join(folder, VERSIONS, path.basename(name)), { force: true });
+  }
+
+  // Borra los objetos que ya no usa ninguna lista.
+  async gc(folder) {
+    const dir = path.join(folder, VERSIONS);
     const used = new Set();
-    for (const name of await fs.promises.readdir(dir)) {
+    let listed = [];
+    try {
+      listed = await fs.promises.readdir(dir);
+    } catch {
+      return;
+    }
+    for (const name of listed) {
       const m = await readJson(path.join(dir, name));
       if (!m || !m.files) {
         // Una lista que no se puede leer puede estar a medio sincronizar: no se borra nada.
@@ -322,6 +346,7 @@ class SyncStore {
 }
 
 async function removeEmptyDirs(root, skipTop, rel = '') {
+  const included = topFilter(skipTop);
   let entries = [];
   try {
     entries = await fs.promises.readdir(path.join(root, rel), { withFileTypes: true });
@@ -331,7 +356,7 @@ async function removeEmptyDirs(root, skipTop, rel = '') {
   let empty = true;
   for (const entry of entries) {
     const childRel = rel ? `${rel}/${entry.name}` : entry.name;
-    if (!rel && skipTop.has(entry.name)) {
+    if (!rel && !included(entry.name)) {
       empty = false;
       continue;
     }
@@ -346,4 +371,46 @@ async function removeEmptyDirs(root, skipTop, rel = '') {
   return empty && rel !== '';
 }
 
-module.exports = { SyncStore, manifestName, padVersion, hashFile, walk };
+// Bytes que ocupan los objetos guardados en una carpeta.
+async function objectsSize(folder) {
+  let total = 0;
+  let prefixes = [];
+  try {
+    prefixes = await fs.promises.readdir(path.join(folder, OBJECTS));
+  } catch {
+    return 0;
+  }
+  for (const prefix of prefixes) {
+    let files = [];
+    try {
+      files = await fs.promises.readdir(path.join(folder, OBJECTS, prefix));
+    } catch {
+      continue;
+    }
+    for (const file of files) total += (await fs.promises.stat(path.join(folder, OBJECTS, prefix, file)).catch(() => ({ size: 0 }))).size;
+  }
+  return total;
+}
+
+// Copia de una carpeta a otra los objetos y la lista de una versión (para
+// llevar backups a la nube). Solo copia lo que falta.
+async function mirrorManifest(from, to, name) {
+  const manifest = await readJson(path.join(from, VERSIONS, name));
+  if (!manifest) return 0;
+  let copied = 0;
+  for (const { h } of Object.values(manifest.files || {})) {
+    if (objectExists(to, h)) continue;
+    const src = objectPaths(from, h);
+    const dst = objectPaths(to, h);
+    const source = fs.existsSync(src.gz) ? src.gz : src.raw;
+    const dest = source === src.gz ? dst.gz : dst.raw;
+    await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+    await fs.promises.copyFile(source, `${dest}.subiendo`);
+    await fs.promises.rename(`${dest}.subiendo`, dest);
+    copied++;
+  }
+  await writeJson(path.join(to, VERSIONS, name), manifest);
+  return copied;
+}
+
+module.exports = { SyncStore, manifestName, padVersion, hashFile, walk, objectsSize, mirrorManifest, VERSIONS, OBJECTS };

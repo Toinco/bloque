@@ -1,7 +1,7 @@
 {
   "name": "bloque-server",
   "productName": "Bloque",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "description": "Crea y hostea servers de Minecraft para jugar con amigos",
   "main": "src/main/main.js",
   "private": true,
@@ -11,7 +11,10 @@
     "dist:mac": "electron-builder --mac",
     "dist:win": "electron-builder --win",
     "icons": "node scripts/make-icons.js",
-    "publish-update": "node scripts/publish-update.js"
+    "publish-update": "node scripts/publish-update.js",
+    "build-plugin": "node scripts/build-plugin.js",
+    "test:core": "node scripts/core-test.js",
+    "test:ui": "node scripts/ui-test.js"
   },
   "devDependencies": {
     "electron": "^38.0.0",

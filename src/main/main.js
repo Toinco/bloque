@@ -24,6 +24,8 @@ const modpacks = require('./core/modpacks');
 const { prepareClient } = require('./core/client');
 const { checkCompat, search: searchAddons, installDatapack, listDatapacks, removeDatapack, resourcePackInfo, updateAll, supportsAddons } = require('./core/addons');
 const { escapeProperty } = require('./core/servers');
+const { createFeatures } = require('./features');
+const { isProxy } = require('./core/versions');
 
 app.setName('Bloque');
 // Para probar sin tocar los servers de verdad: BLOQUE_DATA_DIR=/otra/carpeta npm start
@@ -54,6 +56,8 @@ let activity = null;
 let monitor = null;
 let worlds = null;
 let updater = null;
+let features = null;
+let binDir = null;
 // Trabajo que sigue al apagar el server (backup y, si es compartido, subirlo).
 // La app espera a que termine antes de cerrarse.
 let pendingWork = Promise.resolve();
@@ -191,6 +195,7 @@ async function onServerReady(id) {
     discord(meta, `🟢 **${meta.name}** está prendido.${tunnel.state().address ? ` Entrá con \`${tunnel.state().address}\`` : ''}`);
   }
   restarting = null;
+  features.onReady(id).catch(() => {});
 }
 
 async function shouldAutoRestart(id) {
@@ -217,7 +222,9 @@ async function resumeAfterRestart(id) {
     await new Promise((resolve) => setTimeout(resolve, reason === 'crash' ? 5000 : 1500));
     if (!restarting) return;
     restarting.resumed = true;
-    await runner.start(id);
+    const prep = meta ? await features.beforeStart(meta) : { trial: null, notes: [] };
+    await runner.start(id, { trial: prep.trial });
+    features.afterStart(prep.notes);
     if (meta) activity.log(meta, reason === 'crash' ? 'auto-restart' : 'restart').catch(() => {});
   } catch (err) {
     restarting = null;
@@ -267,6 +274,7 @@ async function onRunnerState(state) {
   if (ended) {
     monitor.stop();
     const meta = await store.get(state.serverId).catch(() => null);
+    if (!(restarting && restarting.id === state.serverId && !restarting.resumed)) features.onEnded(state.serverId, state.status).catch(() => {});
     // Se cayó el server que se estaba volviendo a prender: cuenta como una caída
     // más (y después de tres seguidas, ya no insiste).
     if (restarting && restarting.resumed) restarting = null;
@@ -387,6 +395,7 @@ let lastUpdateCheck = 0;
 const published = new Set();
 async function sharedLoop() {
   const folders = await pollShared().catch(() => []);
+  await features.slowTick(folders).catch(() => {});
   // Comparte esta versión de la app y busca versiones más nuevas de los demás.
   for (const folder of folders) {
     if (published.has(folder)) continue;
@@ -639,7 +648,16 @@ function registerIpc() {
   });
 
   handle('players:get', (id) => players.get(id));
-  handle('players:add', (id, name) => mutate(id, () => players.add(id, name)));
+  handle('players:add', (id, name) =>
+    mutate(id, async () => {
+      const result = await players.add(id, name);
+      // Quién lo invitó: el que lo agregó a la lista desde Bloque.
+      const meta = await store.get(id);
+      const key = String(name).trim().toLowerCase();
+      if (!(meta.invitedBy || {})[key]) await store.setFlags(id, { invitedBy: { ...(meta.invitedBy || {}), [key]: await myShortName() } });
+      return result;
+    }),
+  );
   handle('players:remove', (id, name) => mutate(id, () => players.remove(id, name)));
   handle('players:setWhitelist', (id, on) => mutate(id, () => players.setWhitelist(id, on)));
   handle('players:setAdmin', (id, name, on) => mutate(id, () => players.setAdmin(id, name, on)));
@@ -755,13 +773,16 @@ function registerIpc() {
     if (!clean) return;
     const meta = await store.get(serverId);
     const name = await myShortName();
+    const filtered = features.filterOut(meta, clean);
     const modern = !meta.releaseTime || Date.parse(meta.releaseTime) >= Date.parse('2014-09-02');
     if (modern) {
-      runner.sendCommand(`tellraw @a ${JSON.stringify([{ text: `<${name}> `, color: 'aqua' }, { text: clean, color: 'white' }])}`, { echo: false });
+      runner.sendCommand(`tellraw @a ${JSON.stringify([{ text: `<${name}> `, color: 'aqua' }, { text: filtered, color: 'white' }])}`, { echo: false });
     } else {
-      runner.sendCommand(`say <${name}> ${clean}`, { echo: false });
+      runner.sendCommand(`say <${name}> ${filtered}`, { echo: false });
     }
-    pushChat(serverId, { name, text: clean, at: new Date().toISOString(), fromApp: true });
+    pushChat(serverId, { name, text: filtered, at: new Date().toISOString(), fromApp: true });
+    const bot = features && meta && features.botSay;
+    if (bot) bot(meta, `**${name}** (desde Bloque): ${filtered}`);
   });
 
   // Rendimiento
@@ -796,13 +817,14 @@ function registerIpc() {
   handle('activity:list', async (id) => activity.list(await store.get(id)));
 
   // Amigos
-  handle('client:prepare', async (id) => {
+  handle('client:prepare', async (id, extras) => {
     const meta = await store.get(id);
     const result = await prepareClient({
       meta,
       serverDir: store.dir(id),
       dataDir: store.dataDir,
       address: await addressFor(meta),
+      extras: extras || {},
       onProgress: (p) => send('install:progress', p),
     });
     activity.log(meta, 'client').catch(() => {});
@@ -876,8 +898,11 @@ async function retryTunnel() {
 async function startServer(id) {
   let meta = await store.get(id);
   restarting = null;
+  if (runner.proc) throw new Error(runner.state().serverId === id ? 'Ese server ya está prendido.' : 'Ya hay otro server prendido. Apagalo primero.');
   if (!meta.shared) {
-    await runner.start(id);
+    const prep = await features.beforeStart(meta);
+    await runner.start(id, { trial: prep.trial });
+    features.afterStart(prep.notes);
     startTunnel(meta);
   } else {
     // Server compartido: se toma, se trae lo último y recién ahí se prende.
@@ -886,7 +911,9 @@ async function startServer(id) {
       send('shared:changed', { serverId: id, status: 'downloading' });
       meta = await shared.pull(meta, (p) => send('shared:changed', { serverId: id, status: 'downloading', ...p }));
       send('shared:changed', { serverId: id, status: 'ready' });
-      await runner.start(id);
+      const prep = await features.beforeStart(meta);
+      await runner.start(id, { trial: prep.trial });
+      features.afterStart(prep.notes);
       shared.startHeartbeat(meta, () => ({ players: runner.state().players }));
     } catch (err) {
       await shared.release(meta).catch(() => {});
@@ -905,6 +932,11 @@ function stopServer() {
 }
 
 // ---------- Ventana, bandeja y menú ----------
+
+// Tamaño de letra (accesibilidad): agranda toda la interfaz de forma pareja.
+function applyZoom() {
+  if (win && !win.isDestroyed() && settings) win.webContents.setZoomFactor(Number(settings.get().fontScale) || 1);
+}
 
 function showWindow() {
   if (!win) createWindow();
@@ -933,6 +965,7 @@ function createWindow() {
     },
   });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
+  win.webContents.on('did-finish-load', applyZoom);
   // La ventana solo muestra la interfaz de la app: cualquier enlace o intento
   // de navegar a otro lado se bloquea. (El mapa va en un iframe y navega solo adentro.)
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -951,7 +984,23 @@ function createWindow() {
     win = null;
   });
 
-  if (process.env.BLOQUE_SCREENSHOT) {
+  if (process.env.BLOQUE_UI_TEST) {
+    // Solo para pruebas (npm run test:ui): corre las pruebas en la ventana y cierra.
+    win.webContents.once('did-finish-load', () => {
+      setTimeout(async () => {
+        let result;
+        try {
+          result = await win.webContents.executeJavaScript(fs.readFileSync(process.env.BLOQUE_UI_TEST, 'utf8'));
+        } catch (err) {
+          result = { passed: 0, failed: 1, log: [`Las pruebas no pudieron correr: ${err.message}`] };
+        }
+        if (process.env.BLOQUE_SCREENSHOT) await fs.promises.writeFile(process.env.BLOQUE_SCREENSHOT, (await win.webContents.capturePage()).toPNG());
+        process.stdout.write(`${JSON.stringify(result)}\n`);
+        appQuitting = true;
+        app.exit(result.failed ? 1 : 0);
+      }, 2500);
+    });
+  } else if (process.env.BLOQUE_SCREENSHOT) {
     // Solo para pruebas: guarda una captura de la ventana y cierra.
     win.webContents.once('did-finish-load', () => {
       setTimeout(async () => {
@@ -1071,7 +1120,7 @@ function buildMenu() {
     {
       label: 'Ver',
       submenu: [
-        ...['Consola', 'Chat', 'Jugadores', 'Mundo', 'Mods', 'Rendimiento', 'Backups', 'Ajustes'].map((label, i) => ({
+        ...['Consola', 'Chat', 'Jugadores', 'Grupo', 'Mundo', 'Mods', 'Rendimiento', 'Historial', 'Ajustes'].map((label, i) => ({
           label,
           accelerator: `CmdOrCtrl+${i + 1}`,
           click: shortcut(`tab-${i + 1}`),
@@ -1089,7 +1138,7 @@ function buildMenu() {
 
 app.whenReady().then(async () => {
   const dataDir = app.getPath('userData');
-  const binDir = app.isPackaged ? path.join(process.resourcesPath, 'bin') : path.join(__dirname, '..', '..', 'bin');
+  binDir = app.isPackaged ? path.join(process.resourcesPath, 'bin') : path.join(__dirname, '..', '..', 'bin');
   if (process.platform === 'darwin' && !app.isPackaged) app.dock.setIcon(path.join(__dirname, 'assets', 'icon.png'));
   store = new ServerStore(dataDir);
   runner = new ServerRunner(store);
@@ -1104,9 +1153,36 @@ app.whenReady().then(async () => {
   updater = new Updater({ app, dataDir, settings, machine: () => shared.me() });
   await settings.load();
   await tunnel.init();
+  features = createFeatures({
+    store,
+    runner,
+    tunnel,
+    players,
+    backups,
+    shared,
+    settings,
+    activity,
+    monitor,
+    worlds,
+    binDir,
+    chats,
+    send,
+    notify,
+    mutate,
+    isRunning,
+    requireStopped,
+    startServer,
+    stopServer,
+    sayToAll,
+    discord,
+    pushChat,
+    lanAddress,
+    sharedStatuses: () => sharedStatuses,
+  });
 
   runner.on('line', (line) => {
     send('runner:line', line);
+    features.onLine(line).catch(() => {});
     const progress = tools.parseChunky(line.text);
     if (progress && session) {
       session.pregen = { ...(session.pregen || {}), ...progress };
@@ -1126,6 +1202,7 @@ app.whenReady().then(async () => {
     if (settings.get().notifyJoins && (!win || !win.isFocused())) notify(`${name} entró al server`, meta.name);
     send('sound', 'join');
     if (meta.shared) shared.beatNow(serverId);
+    features.onJoin(meta, name).catch(() => {});
   });
   runner.on('leave', async (name) => {
     const { serverId } = runner.state();
@@ -1135,12 +1212,19 @@ app.whenReady().then(async () => {
     activity.log(meta, 'player-leave', { player: name }).catch(() => {});
     discord(meta, `➖ **${name}** salió de ${meta.name}.`);
     if (meta.shared) shared.beatNow(serverId);
+    features.onLeave(meta, name);
   });
-  runner.on('chat', (message) => {
+  runner.on('chat', async (message) => {
     const { serverId } = runner.state();
-    if (serverId) pushChat(serverId, message);
+    if (!serverId) return;
+    pushChat(serverId, message);
+    const meta = await store.get(serverId).catch(() => null);
+    if (meta) features.onChat(meta, message).catch(() => {});
   });
-  monitor.on('sample', (sample) => send('monitor:sample', sample));
+  monitor.on('sample', (sample) => {
+    send('monitor:sample', sample);
+    features.onSample(sample);
+  });
 
   tunnel.on('state', async (state) => {
     send('tunnel:state', state);
@@ -1166,9 +1250,15 @@ app.whenReady().then(async () => {
       if (!meta.shared || !(await shared.tunnelSecret(meta))) startTunnel(meta);
     }
   });
-  settings.on('change', (values) => send('settings:changed', values));
+  settings.on('change', (values) => {
+    send('settings:changed', values);
+    applyZoom();
+  });
 
   registerIpc();
+  features.register(handle);
+  features.startup().catch(() => {});
+  setInterval(() => features.tick().catch(() => {}), AUTOMATION_MS);
   buildMenu();
   createWindow();
   createTray();
@@ -1182,11 +1272,14 @@ app.whenReady().then(async () => {
 let quitting = false;
 app.on('before-quit', (event) => {
   appQuitting = true;
-  if (quitting || !runner || (!runner.proc && !tunnel.proc && !backups.busy.size)) return;
+  if (quitting || !runner || (!runner.proc && !tunnel.proc && !backups.busy.size && !(features && features.pool.state().length))) {
+    if (features && !quitting) features.shutdown().catch(() => {});
+    return;
+  }
   event.preventDefault();
   quitting = true;
   restarting = null;
-  Promise.allSettled([runner.stop(), tunnel.stop()])
+  Promise.allSettled([runner.stop(), tunnel.stop(), features ? features.shutdown() : null])
     .then(() => pendingWork)
     .then(() => app.quit());
 });

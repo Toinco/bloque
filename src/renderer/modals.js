@@ -173,6 +173,7 @@ function applySettings(values) {
   state.settings = values;
   document.documentElement.dataset.theme = values.theme;
   sounds.setEnabled(values.sounds);
+  applyAccessibility(values);
   lastScene = '';
 }
 
@@ -187,6 +188,7 @@ function openAppSettings() {
   $('app-auto-updates').checked = s.autoInstallUpdates;
   $('app-cf-key').value = s.curseforgeKey;
   $('app-about').textContent = `Bloque ${state.info.version} · Esta compu se muestra como "${state.info.machine.name}".`;
+  fillAppExtras();
   openModal('modal-app');
 }
 
@@ -205,7 +207,7 @@ const SHORTCUTS = [
   ['⌘ K', 'Escribir un comando'],
   ['⌘ F', 'Buscar en la consola'],
   ['⌘ D', 'Diagnosticar'],
-  ['⌘ 1 … 8', 'Cambiar de pestaña'],
+  ['⌘ 1 … 9', 'Cambiar de pestaña'],
   ['⌘ ↑ / ↓', 'Server anterior / siguiente'],
   ['⌘ ,', 'Ajustes de la app'],
   ['⌘ /', 'Esta lista'],
@@ -326,21 +328,33 @@ function finishWizard() {
 async function prepareClient() {
   const server = selected();
   if (!server) return;
-  const ok = await confirmDialog({
-    title: 'Preparar mi Minecraft',
-    text:
-      `Bloque deja tu Minecraft listo para este server: un perfil "${server.name} (Bloque)" en el launcher oficial, con la versión ${server.mcVersion}` +
-      `${server.type === 'vanilla' || server.type === 'paper' ? '' : `, ${typeLabel(server.type)} y los mods que hacen falta`}, y el server en la lista para entrar.\n\nJugás con tu propia cuenta. Cerrá el launcher de Minecraft antes de seguir.`,
-    okLabel: 'Preparar',
-    tone: 'green',
-  });
-  if (!ok) return;
-  const result = await withBusy('Preparando tu Minecraft…', () => api.call('client:prepare', server.id));
+  $('prepare-text').textContent =
+    `Bloque deja tu Minecraft listo para este server: un perfil "${server.name} (Bloque)" en el launcher oficial, con la versión ${server.mcVersion}` +
+    `${server.type === 'vanilla' || isPaper(server) ? '' : `, ${typeLabel(server.type)} y los mods que hacen falta`}, y el server en la lista para entrar.\n\nJugás con tu propia cuenta. Cerrá el launcher de Minecraft antes de seguir.`;
+  const info = await run(() => api.call('client:extras', server.id));
+  $('prepare-extras').hidden = !(info && info.supported);
+  if (info && info.supported) {
+    $('prep-shader').replaceChildren(new Option('Sin shader por ahora', ''), ...Object.entries(info.shaders).map(([k, label]) => new Option(label, k)));
+  }
+  const sync = () => {
+    $('prep-shader').disabled = !$('prep-iris').checked;
+  };
+  $('prep-iris').onchange = sync;
+  sync();
+  openModal('modal-prepare');
+}
+
+async function runPrepare() {
+  const server = selected();
+  closeModal('modal-prepare');
+  const extras = $('prepare-extras').hidden ? {} : { sodium: $('prep-sodium').checked, iris: $('prep-iris').checked, shader: $('prep-iris').checked ? $('prep-shader').value : '' };
+  const result = await withBusy('Preparando tu Minecraft…', () => api.call('client:prepare', server.id, extras));
   if (!result) return;
-  const extra = result.unknown.length ? ` No supe si estos van en el juego, no los copié: ${result.unknown.join(', ')}.` : '';
+  const unknown = result.unknown.length ? ` No supe si estos van en el juego, no los copié: ${result.unknown.join(', ')}.` : '';
+  const added = result.extras && result.extras.length ? ` También instalé: ${result.extras.join(', ')}.` : '';
   await confirmDialog({
     title: '¡Listo!',
-    text: `Abrí el launcher de Minecraft, elegí el perfil "${server.name} (Bloque)" y tocá Jugar. El server ya está en "Multijugador".${result.mods ? ` Se copiaron ${result.mods} mods.` : ''}${extra}`,
+    text: `Abrí el launcher de Minecraft, elegí el perfil "${server.name} (Bloque)" y tocá Jugar. El server ya está en "Multijugador".${result.mods ? ` Se copiaron ${result.mods} mods.` : ''}${added}${unknown}${server.shared ? '\n\nCuando cambien los mods del server, Bloque te los actualiza solo.' : ''}`,
     okLabel: 'Entendido',
     tone: 'green',
   });
@@ -420,6 +434,10 @@ function bindModalEvents() {
   });
 
   $('prepare-client').addEventListener('click', prepareClient);
+  $('prepare-go').addEventListener('click', runPrepare);
+  $('prepare-cancel').addEventListener('click', () => closeModal('modal-prepare'));
+  $('findings-close').addEventListener('click', () => closeModal('modal-findings'));
+  $('explain-close').addEventListener('click', () => closeModal('modal-explain'));
   $('update-install').addEventListener('click', async () => {
     const ok = await confirmDialog({
       title: `Actualizar a Bloque ${state.update.version}`,
@@ -437,7 +455,8 @@ function bindModalEvents() {
     const top = open[open.length - 1];
     if (top && !(top.id === 'modal-create' && state.creating)) {
       if (top.id === 'modal-map') $('map-frame').src = 'about:blank';
-      top.hidden = true;
+      if (top.id === 'modal-seed') api.call('seeds:cancel').catch(() => {});
+      closeModal(top.id);
     }
   });
 
@@ -455,6 +474,7 @@ async function init() {
   bindAppEvents();
   bindTabEvents();
   bindModalEvents();
+  await initFeatures();
   const snapshot = await api.call('server:state');
   state.runner = { serverId: snapshot.serverId, status: snapshot.status, players: snapshot.players };
   state.tunnel = await api.call('tunnel:state');

@@ -1,6 +1,11 @@
 // Utilidades de la interfaz que usan todas las pantallas.
 
 const api = window.bloque;
+
+// Errores sin atrapar (las pruebas automáticas los revisan).
+window.__bloqueErrors = [];
+window.addEventListener('error', (e) => window.__bloqueErrors.push(String((e.error && e.error.stack) || e.message)));
+window.addEventListener('unhandledrejection', (e) => window.__bloqueErrors.push(String((e.reason && (e.reason.stack || e.reason.message)) || e.reason)));
 const { blockIcon, landscape, face } = window.pixels;
 const $ = (id) => document.getElementById(id);
 
@@ -99,13 +104,60 @@ async function withBusy(text, action) {
   }
 }
 
+// Al abrir una ventana, el foco va adentro; al cerrarla, vuelve a donde estaba.
+const focusStack = [];
+const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+
 function openModal(id) {
-  $(id).hidden = false;
+  const modal = $(id);
+  if (!modal.hidden) return;
+  focusStack.push(document.activeElement);
+  modal.hidden = false;
+  const first = [...modal.querySelectorAll(FOCUSABLE)].find((n) => n.getClientRects().length);
+  if (first) setTimeout(() => first.focus(), 0);
 }
 
 function closeModal(id) {
-  $(id).hidden = true;
+  const modal = $(id);
+  if (modal.hidden) return;
+  modal.hidden = true;
+  const back = focusStack.pop();
+  if (back && document.contains(back)) back.focus();
 }
+
+// Tab y Shift+Tab no se escapan de la ventana abierta.
+document.addEventListener('keydown', (event) => {
+  if (event.key !== 'Tab') return;
+  const open = [...document.querySelectorAll('.modal')].filter((m) => !m.hidden && m.id !== 'busy');
+  const top = open[open.length - 1];
+  if (!top) return;
+  const items = [...top.querySelectorAll(FOCUSABLE)].filter((n) => n.getClientRects().length);
+  if (!items.length) return;
+  const first = items[0];
+  const last = items[items.length - 1];
+  if (event.shiftKey && document.activeElement === first) {
+    event.preventDefault();
+    last.focus();
+  } else if (!event.shiftKey && (document.activeElement === last || !top.contains(document.activeElement))) {
+    event.preventDefault();
+    first.focus();
+  }
+});
+
+// Pestañas con las flechas (como pide el patrón de accesibilidad de pestañas).
+document.addEventListener('keydown', (event) => {
+  const tab = event.target.closest && event.target.closest('.tab');
+  if (!tab || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
+  const tabs = [...document.querySelectorAll('.tab')];
+  let i = tabs.indexOf(tab);
+  if (event.key === 'ArrowLeft') i = (i + tabs.length - 1) % tabs.length;
+  if (event.key === 'ArrowRight') i = (i + 1) % tabs.length;
+  if (event.key === 'Home') i = 0;
+  if (event.key === 'End') i = tabs.length - 1;
+  event.preventDefault();
+  tabs[i].click();
+  tabs[i].focus();
+});
 
 function confirmDialog({ title, text, okLabel, tone = 'red' }) {
   return new Promise((resolve) => {
@@ -113,9 +165,9 @@ function confirmDialog({ title, text, okLabel, tone = 'red' }) {
     $('confirm-text').textContent = text;
     $('confirm-ok').textContent = okLabel;
     $('confirm-ok').className = `mc-btn ${tone === 'green' ? 'mc-green' : tone === 'stone' ? 'mc-stone' : 'mc-red'}`;
-    $('modal-confirm').hidden = false;
+    openModal('modal-confirm');
     const close = (answer) => {
-      $('modal-confirm').hidden = true;
+      closeModal('modal-confirm');
       $('confirm-ok').onclick = null;
       $('confirm-cancel').onclick = null;
       resolve(answer);

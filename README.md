@@ -24,6 +24,17 @@ App de escritorio para crear y hostear servers de Minecraft (Java Edition) y jug
 - **Compartidos**: se sube y se baja solo lo que cambió (formato 2), con historial de las últimas 15 versiones para volver atrás. Los compartidos viejos (formato 1) se leen igual y pasan solos al formato nuevo la primera vez que se suben. Ojo: después de eso, los amigos necesitan Bloque 0.3 o más nueva.
 - **La app**: ícono propio, instalador de verdad para Windows, menú en la barra de Mac / bandeja de Windows, sonidos, temas Overworld / Nether / End, consola con autocompletar (Tab), historial (↑), filtros y búsqueda, atajos de teclado (⌘/), asistente de primer uso, historial de actividad, botón Diagnosticar, pantalla de espacio en disco y actualizaciones automáticas entre amigos.
 
+### Novedades de la 0.4
+
+- **Server y rendimiento**: perfilador spark que dice qué mod o plugin causa el lag; prueba automática de versiones de Java (y del recolector ZGC) que se queda con la más rápida midiendo los milisegundos por tick; tipos **Purpur** y **Folia**; precarga del mundo al prender; pasarle el server prendido a otra compu del grupo; **redes con Velocity** (lobby, survival, creativo con una sola dirección); "prender al entrar" (el server duerme y se despierta cuando alguien intenta entrar) y Wake-on-LAN; **backups incrementales** (con las piezas de la sincronización: entran cientos ocupando poco), copia a la nube (Drive, Dropbox, OneDrive, iCloud) y **modo prueba** (copia del server para probar y "Aplicar al real").
+- **Mundo**: editor visual del mapa (dibujado por Bloque, sin plugins) con spawn, borde y zonas protegidas; reiniciar el Nether o el End; línea de tiempo con una captura del mapa en cada backup; vista previa de semillas; mundos de **Bedrock** (.mcworld) con Chunker; achicar el mundo borrando chunks sin visitar.
+- **Amigos**: pestaña **Grupo** con votación ("3 de 5 quieren jugar a las 21"), agenda con recordatorios, modo fiesta (carrera, escondidas, PvP por equipos), fotos del grupo, compus del grupo, bienvenida y reglas, y moderación (avisar, silenciar, echar, banear un rato, con historial); perfil de cada amigo con skin, horas, logros y quién lo invitó; **logros propios del grupo** que aparecen en el juego; **bot de Discord de dos vías** (chat y /prender, /apagar, /estado, /votar); avisos al celular con ntfy.
+- **Chat**: botón de **filtro de palabras**. Apagado, el chat es libre; prendido, tapa insultos en la app, en Discord y (en Paper, Purpur y Folia, con el plugin BloqueChat que viene con la app) adentro del juego. En los demás tipos, avisa o echa al que escribe una palabra prohibida.
+- **Mods**: perfiles de mods (activar y desactivar sin borrar), revisión de conflictos y dependencias antes de prender, mods de los amigos sincronizados solos, Sodium, Iris y shaders desde "Preparar mi Minecraft", aviso de versión nueva de Minecraft con cuántos mods ya son compatibles.
+- **La app**: panel web para el celular, Tailscale como alternativa a playit, salud de los últimos 30 días, "¿Qué significa esto?" en los errores de la consola, exportar e importar toda la configuración, accesibilidad (tamaño de letra, alto contraste, menos animaciones, teclado), recorrido guiado de cada pestaña, pruebas automáticas y canal beta de actualizaciones.
+
+Ojo: en Minecraft 26 los mundos guardan las estadísticas en `players/stats`; desde esta versión Bloque las lee bien.
+
 ### Actualizaciones entre amigos
 
 Cada Bloque con "Pasarle mi versión de Bloque a mis amigos" activado deja una copia de sí mismo en `bloque-app/` dentro de cada carpeta compartida, y los demás la encuentran ahí y se actualizan. Para publicar a mano las versiones recién armadas (Mac y Windows a la vez):
@@ -34,11 +45,11 @@ npm run publish-update -- "/ruta/a/la/carpeta/compartida"
 
 ## Usarla
 
-- **Mac con Apple Silicon (M1 en adelante):** `dist/Bloque-0.3.0-arm64.dmg`
-- **Mac con Intel:** `dist/Bloque-0.3.0.dmg`
-- **Windows (64 bits):** `dist/Bloque-0.3.0-instalador.exe` (o el `.zip` si no querés instalar)
+- **Mac con Apple Silicon (M1 en adelante):** `dist/Bloque-0.4.0-arm64.dmg`
+- **Mac con Intel:** `dist/Bloque-0.4.0.dmg`
+- **Windows (64 bits):** `dist/Bloque-0.4.0-instalador.exe` (o el `.zip` si no querés instalar)
 
-La app no está firmada con un certificado pago, así que el sistema muestra una advertencia la primera vez:
+La app no está firmada con un certificado pago (ver [FIRMAR.md](FIRMAR.md) para las opciones), así que el sistema muestra una advertencia la primera vez:
 
 - Mac: Ajustes del Sistema → Privacidad y seguridad → "Abrir igualmente".
 - Windows: "Más información" → "Ejecutar de todas formas".
@@ -53,6 +64,24 @@ npm start
 ```bash
 npm test
 ```
+
+```bash
+npm run test:core
+```
+
+```bash
+npm run test:ui
+```
+
+`test:core` prueba las piezas del núcleo sin internet (mundos, filtro, backups, red, panel web). `test:ui` abre la app con dos servers de mentira y recorre todas las pestañas y ventanas (con `-- --captura` guarda una imagen).
+
+El plugin del chat (`plugin/BloqueChat`) ya viene compilado en `bin/plugins/BloqueChat.jar`. Para volver a compilarlo hace falta un JDK:
+
+```bash
+JAVA_HOME=/ruta/al/jdk npm run build-plugin
+```
+
+Para publicar una versión beta (solo la ven los amigos que eligieron el canal beta), poné una versión con guion en `package.json`, por ejemplo `0.5.0-beta.1`, y publicala igual que siempre.
 
 `npm test` crea un server de cada tipo en una carpeta temporal y verifica que arranque hasta el pedido de EULA. Se le puede pasar tipo y versión: `node scripts/smoke-test.js vanilla 1.8.9`.
 

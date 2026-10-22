@@ -1,0 +1,7 @@
+name: BloqueChat
+version: '1.0'
+main: me.bloque.chat.BloqueChat
+api-version: '1.13'
+folia-supported: true
+author: Bloque
+description: Filtro de palabras y silenciar jugadores, manejado desde la app Bloque.

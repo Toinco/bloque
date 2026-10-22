@@ -19,6 +19,26 @@ const DEFAULTS = {
   // Clave gratuita de la API de CurseForge (console.curseforge.com) para buscar
   // modpacks de ahí. Sin clave, solo Modrinth.
   curseforgeKey: '',
+  // Bloque 0.4
+  updateChannel: 'estable', // estable | beta
+  fontScale: 1, // 1 | 1.15 | 1.3
+  highContrast: false,
+  reduceMotion: false,
+  tutorialsSeen: [],
+  tutorialsOff: false,
+  lastKnownRelease: '',
+  // Panel web para el celular
+  webPanel: false,
+  webPort: 8765,
+  // Responder a pedidos para prender desde Discord o el celular (en esta compu).
+  remoteStart: false,
+  // Aceptar que otra compu del grupo me pase el server prendido.
+  acceptHandoff: true,
+  // Juntar las capturas del juego en la galería del grupo.
+  collectPhotos: true,
+  // Server que se despierta solo cuando alguien intenta entrar (en esta compu).
+  // Uno solo, porque todos usan el mismo puerto.
+  wakeServer: '',
 };
 
 class Settings extends EventEmitter {
@@ -32,7 +52,7 @@ class Settings extends EventEmitter {
     try {
       const saved = JSON.parse(await fs.promises.readFile(this.file, 'utf8'));
       for (const key of Object.keys(DEFAULTS)) {
-        if (saved[key] !== undefined && typeof saved[key] === typeof DEFAULTS[key]) this.values[key] = saved[key];
+        if (saved[key] !== undefined && typeof saved[key] === typeof DEFAULTS[key] && Array.isArray(saved[key]) === Array.isArray(DEFAULTS[key])) this.values[key] = saved[key];
       }
     } catch {
       // Primera vez: quedan los valores por defecto.
@@ -48,6 +68,10 @@ class Settings extends EventEmitter {
     for (const [key, value] of Object.entries(patch || {})) {
       if (!(key in DEFAULTS) || typeof value !== typeof DEFAULTS[key]) continue;
       if (key === 'theme' && !['overworld', 'nether', 'end'].includes(value)) continue;
+      if (key === 'updateChannel' && !['estable', 'beta'].includes(value)) continue;
+      if (key === 'fontScale' && ![1, 1.15, 1.3].includes(value)) continue;
+      if (key === 'webPort' && !(Number.isInteger(value) && value >= 1024 && value <= 65535)) continue;
+      if (Array.isArray(DEFAULTS[key]) !== Array.isArray(value)) continue;
       this.values[key] = key === 'curseforgeKey' ? value.trim().slice(0, 200) : value;
     }
     await fs.promises.mkdir(path.dirname(this.file), { recursive: true });

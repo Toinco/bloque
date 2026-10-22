@@ -76,6 +76,22 @@
       if (shape[y][x] !== '#') return null;
       return y === 3 && (x === 2 || x === 5) ? '#2a1a10' : y > 4 ? pick(rand, dark) : pick(rand, fox);
     },
+    purpur(x, y, rand) {
+      // Bloque de purpur: violeta con su borde en cuadritos.
+      const edge = x === 0 || y === 0 || x === 7 || y === 7 || x === 3 || y === 3;
+      return edge ? pick(rand, ['#7e5a8e', '#734f82']) : pick(rand, ['#a97fb9', '#b48cc4', '#9d72ad']);
+    },
+    folia(x, y, rand) {
+      // Hojas: muchas regiones verdes trabajando a la vez.
+      if ((x + y * 3) % 7 === 0) return null;
+      return pick(rand, ['#3f8f3a', '#4aa043', '#357a31', '#5bb352']);
+    },
+    velocity(x, y, rand) {
+      // Un portal: varias puertas, una sola entrada.
+      const frame = x === 0 || x === 7 || y === 0 || y === 7;
+      if (frame) return pick(rand, ['#1b1530', '#241d3d']);
+      return pick(rand, ['#6c4ce0', '#7e5cf0', '#5a3cc8', '#9a7cff']);
+    },
   };
 
   function blockIcon(type, seed = type) {

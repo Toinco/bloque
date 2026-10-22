@@ -8,7 +8,7 @@ const STATUS_LABELS = {
   crashed: 'Se cerró con error',
 };
 const MAX_CONSOLE_LINES = 2000;
-const TABS = ['console', 'chat', 'people', 'world', 'mods', 'perf', 'backups', 'settings'];
+const TABS = ['console', 'chat', 'people', 'group', 'world', 'mods', 'perf', 'backups', 'settings'];
 
 // Tipos de server en el orden en que se ofrecen al crear uno.
 const TYPE_INFO = [
@@ -17,6 +17,8 @@ const TYPE_INFO = [
   { type: 'fabric', text: 'Mods livianos y modernos.' },
   { type: 'forge', text: 'El clásico de los modpacks grandes.' },
   { type: 'neoforge', text: 'Forge moderno, para mods nuevos.' },
+  { type: 'purpur', text: 'Paper con más opciones para ajustar el juego.' },
+  { type: 'folia', text: 'Para muchos jugadores a la vez (pocos plugins andan).' },
 ];
 
 const state = {
@@ -42,7 +44,9 @@ const isActive = (server) =>
   Boolean(server) && state.runner.serverId === server.id && !['stopped', 'crashed'].includes(state.runner.status);
 const isRunningNow = (server) => Boolean(server) && state.runner.serverId === server.id && state.runner.status === 'running';
 const typeLabel = (type) => (state.info.types[type] ? state.info.types[type].label : type);
-const isPaper = (server) => server.type === 'paper';
+// Servers con plugins (Paper, Purpur, Folia y la red con Velocity).
+const isPaper = (server) => ['paper', 'purpur', 'folia', 'velocity'].includes(server.type);
+const isNetwork = (server) => Boolean(server) && server.type === 'velocity';
 const sharedStatus = (server) => (server && server.shared ? state.shared[server.id] || null : null);
 // Otra compu tiene prendido este server compartido.
 const hostedElsewhere = (server) => {
@@ -151,6 +155,9 @@ function renderServer() {
   if (server.shared) chips.push(['Compartido', 'diamond']);
   if (server.bedrock) chips.push(['Bedrock', 'diamond']);
   if (server.modpack) chips.push([server.modpack.title, '']);
+  if (server.testOf) chips.push(['Copia de prueba', 'gold']);
+  if (isNetwork(server)) chips.push([`Red de ${(server.network && server.network.members.length) || 0} servers`, 'diamond']);
+  if (state.settings.wakeServer === server.id) chips.push(['Se despierta al entrar', '']);
   $('server-chips').replaceChildren(...chips.map(([text, tone]) => el('span', `chip${tone ? ` ${tone}` : ''}`, text)));
 
   const pill = $('status-pill');
@@ -178,6 +185,7 @@ function renderServer() {
   $('delete-server').disabled = isActive(server);
   $('unlink-tunnel').hidden = !state.tunnel.linked;
   $('invite').hidden = !server.shared;
+  renderServerExtras(server, { running, elsewhere });
 }
 
 function setStat(id, value, sub, tone = '') {
@@ -431,7 +439,14 @@ function appendLine(line) {
   const empty = box.querySelector('.console-empty');
   if (empty) empty.remove();
   const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
-  const node = el('div', `line ${lineKind(line)}`, line.text);
+  const kind = lineKind(line);
+  const node = el('div', `line ${kind}`, line.text);
+  if ((kind === 'err' || kind === 'warn') && explainLine(line.text)) {
+    node.classList.add('explainable');
+    node.tabIndex = 0;
+    node.title = '¿Qué significa esto? (clic)';
+    node.setAttribute('role', 'button');
+  }
   if (!lineVisible(node)) node.hidden = true;
   box.append(node);
   while (box.childElementCount > MAX_CONSOLE_LINES) box.firstElementChild.remove();
@@ -628,7 +643,12 @@ async function sendChat(event) {
 // ---------- Pestañas ----------
 
 function showTab(name) {
-  document.querySelectorAll('.tab').forEach((tab) => tab.classList.toggle('active', tab.dataset.tab === name));
+  document.querySelectorAll('.tab').forEach((tab) => {
+    const on = tab.dataset.tab === name;
+    tab.classList.toggle('active', on);
+    tab.setAttribute('aria-selected', String(on));
+    tab.tabIndex = on ? 0 : -1;
+  });
   for (const tab of TABS) $(`tab-${tab}`).hidden = name !== tab;
   if (name === 'chat') {
     state.chatUnread = 0;
@@ -636,11 +656,13 @@ function showTab(name) {
     renderChat();
   }
   if (name === 'people') loadPeople();
+  if (name === 'group') loadGroup();
   if (name === 'world') loadWorld();
   if (name === 'mods') loadMods();
   if (name === 'perf') renderPerf();
   if (name === 'backups') loadHistory();
   if (name === 'settings') fillSettings(selected());
+  onTabShown(name);
 }
 
 function currentTab() {
@@ -780,7 +802,7 @@ async function fillVersions() {
   }
   if (selectedType() !== type) return;
   const showAll = $('new-snapshots').checked;
-  const versions = state.versions[type].filter((v) => showAll || v.stable);
+  const versions = (state.versions[type] || []).filter((v) => showAll || v.stable);
   select.replaceChildren(...versions.map((v) => new Option(v.stable ? v.id : `${v.id} (snapshot)`, v.id)));
   select.disabled = false;
 }
@@ -801,6 +823,12 @@ function setCreating(creating) {
 }
 
 function setCreateMode(mode) {
+  if (mode === 'network') {
+    setSegment($('create-modes'), 'mode', createMode);
+    $('modal-create').hidden = true;
+    openNetworkCreate();
+    return;
+  }
   createMode = mode;
   setSegment($('create-modes'), 'mode', mode);
   $('template-field').hidden = mode !== 'template';
@@ -877,9 +905,20 @@ const PROGRESS_LABELS = {
   'client-profile': 'Preparando tu Minecraft…',
   'client-loader': 'Instalando el cargador de mods en tu juego (puede tardar)…',
   'client-mods': 'Copiando los mods…',
+  'client-extras': 'Bajando Sodium, Iris y shaders…',
+  'seed-jar': 'Bajando Minecraft para la vista previa…',
+  'seed-start': 'Prendiendo un server de prueba…',
+  'seed-generate': 'Generando el terreno',
+  'seed-draw': 'Dibujando el mapa…',
+  chunker: 'Bajando Chunker',
+  'bedrock-unzip': 'Abriendo el mundo…',
+  'bedrock-convert': 'Convirtiendo el mundo con Chunker (puede tardar)…',
+  'bedrock-zip': 'Armando el .mcworld…',
+  network: 'Armando la red con Velocity…',
 };
 
 function progressText(progress) {
+  if (progress.step === 'note' && progress.text) return { text: progress.text, percent: null };
   const label = PROGRESS_LABELS[progress.step] || 'Trabajando…';
   if (progress.total) {
     const percent = Math.min(100, Math.round((progress.received / progress.total) * 100));
@@ -983,6 +1022,7 @@ async function togglePower() {
     if (!updated) return;
     await reloadServers();
   }
+  if (!(await checkModsBeforeStart(server))) return;
   resetConsole([]);
   state.samples = [];
   state.chat = [];
@@ -1047,6 +1087,17 @@ function bindAppEvents() {
   });
 
   $('chat-form').addEventListener('submit', sendChat);
+  $('console').addEventListener('click', (event) => {
+    const node = event.target.closest('.line.explainable');
+    if (node) openExplain(node.textContent);
+  });
+  $('console').addEventListener('keydown', (event) => {
+    const node = event.target.closest('.line.explainable');
+    if (node && (event.key === 'Enter' || event.key === ' ')) {
+      event.preventDefault();
+      openExplain(node.textContent);
+    }
+  });
 
   $('link-tunnel').addEventListener('click', () => run(() => api.call('tunnel:link')));
   $('reopen-claim').addEventListener('click', () => run(() => api.call('open:external', 'claim')));

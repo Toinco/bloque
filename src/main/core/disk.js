@@ -25,7 +25,7 @@ async function usage(store, backups) {
       name: meta.name,
       server: await dirSize(store.dir(meta.id)),
       logs: (await dirSize(path.join(store.dir(meta.id), 'logs'))) + (await dirSize(path.join(store.dir(meta.id), 'crash-reports'))),
-      backups: backupList.reduce((a, b) => a + b.size, 0),
+      backups: await backups.diskSize(meta.id).catch(() => 0),
       backupCount: backupList.length,
       autoBackups: backupList.filter((b) => b.auto).length,
     });
@@ -44,6 +44,8 @@ async function usage(store, backups) {
   const caches = [];
   for (const [key, label] of [
     ['sync-cache', 'Índice de sincronización'],
+    ['mapas', 'Mapas dibujados'],
+    ['cache', 'Descargas guardadas'],
     ['clientes', 'Instaladores para amigos'],
     ['actualizaciones', 'Actualizaciones de Bloque'],
   ]) {
@@ -58,11 +60,11 @@ async function clean(store, backups, what) {
   let freed = 0;
   if (what.oldBackups) {
     for (const meta of await store.list()) {
+      const before = await backups.diskSize(meta.id).catch(() => 0);
       const autos = (await backups.list(meta.id).catch(() => [])).filter((b) => b.auto);
-      for (const old of autos.slice(3)) {
-        freed += old.size;
-        await fs.promises.rm(path.join(backups.dir(meta.id), old.file), { force: true });
-      }
+      for (const old of autos.slice(3)) await backups.remove(meta.id, old.file, { gc: false }).catch(() => {});
+      await backups.sync.gc(backups.incDir(meta.id)).catch(() => {});
+      freed += Math.max(0, before - (await backups.diskSize(meta.id).catch(() => 0)));
     }
   }
   if (what.logs) {
@@ -89,7 +91,7 @@ async function clean(store, backups, what) {
     }
   }
   if (what.caches) {
-    for (const key of ['sync-cache', 'clientes', 'actualizaciones']) {
+    for (const key of ['sync-cache', 'clientes', 'actualizaciones', 'mapas', 'cache']) {
       const dir = path.join(store.dataDir, key);
       freed += await dirSize(dir);
       await fs.promises.rm(dir, { recursive: true, force: true });
