@@ -189,7 +189,81 @@ function openAppSettings() {
   $('app-cf-key').value = s.curseforgeKey;
   $('app-about').textContent = `Bloque ${state.info.version} · Esta compu se muestra como "${state.info.machine.name}".`;
   fillAppExtras();
+  loadInvites();
   openModal('modal-app');
+}
+
+// ---------- Invitados (solo en la compu del dueño) ----------
+
+const inviteMessage = (code) => `Te paso Bloque. Instalala, abrila y poné este código (una sola vez): ${code}`;
+
+async function loadInvites() {
+  const st = await api.call('invites:state').catch(() => ({ admin: false, list: [] }));
+  $('invites-card').hidden = !st.admin;
+  if (!st.admin) return;
+  const box = $('invite-list');
+  box.replaceChildren();
+  if (!st.list.length) {
+    const p = document.createElement('p');
+    p.className = 'muted small';
+    p.textContent = 'Todavía no invitaste a nadie.';
+    box.append(p);
+  }
+  for (const inv of st.list) {
+    const row = document.createElement('div');
+    row.className = 'invite-row';
+    const name = document.createElement('span');
+    name.className = 'grow';
+    name.innerHTML = '<strong></strong> <span class="muted small"></span>';
+    name.firstChild.textContent = inv.nombre;
+    name.lastChild.textContent = `desde ${inv.desde}`;
+    const code = document.createElement('code');
+    code.textContent = inv.code || '(código en otra compu)';
+    row.append(name, code);
+    if (inv.code) {
+      const copy = document.createElement('button');
+      copy.className = 'btn btn-ghost';
+      copy.textContent = 'Copiar';
+      copy.addEventListener('click', async () => {
+        await api.call('clipboard:copy', inviteMessage(inv.code));
+        toast(`Copiado el mensaje para ${inv.nombre}.`);
+      });
+      row.append(copy);
+    }
+    const remove = document.createElement('button');
+    remove.className = 'btn btn-ghost';
+    remove.textContent = 'Quitar';
+    remove.addEventListener('click', async () => {
+      const ok = await confirmDialog({
+        title: `Quitar a ${inv.nombre}`,
+        text: `${inv.nombre} ya no va a poder abrir Bloque (se le bloquea en unos minutos). Si después lo querés de vuelta, lo invitás de nuevo y le pasás el código nuevo.`,
+        okLabel: 'Quitar',
+      });
+      if (!ok) return;
+      if ((await run(() => api.call('invites:remove', inv.nombre))) !== undefined) {
+        toast(`${inv.nombre} ya no puede usar Bloque.`);
+        loadInvites();
+      }
+    });
+    row.append(remove);
+    box.append(row);
+  }
+}
+
+async function addInvite() {
+  const name = $('invite-name').value.trim();
+  if (!name) return $('invite-name').focus();
+  const result = await withBusy('Invitando…', () => api.call('invites:add', name));
+  if (!result) return;
+  $('invite-name').value = '';
+  $('invite-new-name').textContent = result.nombre;
+  $('invite-new-code').textContent = result.code;
+  $('invite-new').hidden = false;
+  $('invite-new-copy').onclick = async () => {
+    await api.call('clipboard:copy', inviteMessage(result.code));
+    toast(`Copiado. Mandáselo a ${result.nombre} junto con la app.`);
+  };
+  loadInvites();
 }
 
 async function saveAppSetting(patch) {
@@ -438,6 +512,8 @@ function bindModalEvents() {
   $('prepare-cancel').addEventListener('click', () => closeModal('modal-prepare'));
   $('findings-close').addEventListener('click', () => closeModal('modal-findings'));
   $('explain-close').addEventListener('click', () => closeModal('modal-explain'));
+  $('invite-add').addEventListener('click', addInvite);
+  $('invite-name').addEventListener('keydown', (e) => e.key === 'Enter' && addInvite());
   $('update-install').addEventListener('click', async () => {
     const ok = await confirmDialog({
       title: `Actualizar a Bloque ${state.update.version}`,

@@ -1018,6 +1018,20 @@
           </div>
           <p id="web-tailscale" class="muted small"></p>
         </div>
+        <div id="invites-card" class="card panel" hidden>
+          <strong>Invitados</strong>
+          <p class="muted small">Solo pueden abrir Bloque las personas que invitás. Escribí su nombre, tocá Invitar y mandale el código junto con la app: lo pone una sola vez al abrir Bloque. Si quitás a alguien, su Bloque se bloquea. (Esto solo aparece en tu compu.)</p>
+          <div class="row">
+            <input id="invite-name" type="text" spellcheck="false" maxlength="40" placeholder="Nombre de tu amigo" class="grow" />
+            <button id="invite-add" class="btn">Invitar</button>
+          </div>
+          <div id="invite-new" class="invite-new" hidden>
+            <span class="muted small">Código de <b id="invite-new-name"></b>:</span>
+            <strong id="invite-new-code" class="pin"></strong>
+            <button id="invite-new-copy" class="btn btn-ghost">Copiar mensaje para mandarle</button>
+          </div>
+          <div id="invite-list" class="invite-list"></div>
+        </div>
         <div class="card panel">
           <strong>Pasar Bloque a otra compu</strong>
           <div class="toggle-grid">

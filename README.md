@@ -47,7 +47,7 @@ npm run quitar -- "Nombre"    # le quita el acceso (su Bloque se bloquea)
 npm run invitados             # lista quién tiene acceso y sus códigos
 ```
 
-Los códigos se guardan solo en esta compu, en `invitaciones.local.json` (no se sube a GitHub). En GitHub queda solo su huella.
+Lo mismo está en la app: **Ajustes de Bloque → Invitados** (solo aparece en la compu que tiene sesión de GitHub con permiso, o sea la de Thiago). Los códigos se guardan solo en esta compu, en `invitaciones.json` dentro de los datos de Bloque. En GitHub queda solo su huella.
 
 **Publicar una versión nueva**: subí `version` en `package.json` y corré
 

@@ -17,6 +17,7 @@ const { Monitor } = require('./core/monitor');
 const { Worlds } = require('./core/world');
 const { Updater } = require('./core/updater');
 const { GithubAccess } = require('./core/github');
+const { Invites } = require('./core/invites');
 const { playerStats } = require('./core/stats');
 const { diagnose } = require('./core/diagnose');
 const disk = require('./core/disk');
@@ -887,6 +888,15 @@ function registerIpc() {
   });
 
   handle('update:state', () => updater.available);
+
+  // Invitados: solo en la compu del dueño (la que tiene permiso en GitHub).
+  const invites = new Invites();
+  handle('invites:state', async () => {
+    if (!(await invites.isAdmin())) return { admin: false, list: [] };
+    return { admin: true, list: await invites.list() };
+  });
+  handle('invites:add', (name) => invites.add(name));
+  handle('invites:remove', (name) => invites.remove(name));
   handle('update:install', () => installUpdate());
 
   handle('open:external', async (key) => {
