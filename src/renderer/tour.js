@@ -62,28 +62,49 @@ function maybeTour(name) {
   tour.name = name;
   $('tour').hidden = false;
   showTourStep();
+  requestAnimationFrame(followTour);
+}
+
+// Pone el recuadro y el cartel sobre el paso actual. Algunas pestañas (Mundo)
+// terminan de cargar y se acomodan después de abrirse, y el scroll es suave:
+// por eso el recuadro sigue al botón cuadro a cuadro mientras el recorrido está abierto.
+function placeTour() {
+  const [id] = tour.steps[tour.i] || [];
+  const target = id && $(id);
+  if (!target) return;
+  const r = target.getBoundingClientRect();
+  const key = `${r.left}|${r.top}|${r.width}|${r.height}|${window.innerWidth}|${window.innerHeight}`;
+  if (key === tour.lastKey) return;
+  tour.lastKey = key;
+  const spot = $('tour-spot');
+  spot.style.left = `${r.left - 6}px`;
+  spot.style.top = `${r.top - 6}px`;
+  spot.style.width = `${r.width + 12}px`;
+  spot.style.height = `${r.height + 12}px`;
+  const bubble = $('tour-bubble');
+  const below = r.bottom + bubble.offsetHeight + 28 < window.innerHeight;
+  bubble.style.top = `${below ? r.bottom + 14 : Math.max(12, r.top - bubble.offsetHeight - 14)}px`;
+  bubble.style.left = `${Math.min(window.innerWidth - bubble.offsetWidth - 12, Math.max(12, r.left))}px`;
+}
+
+function followTour() {
+  if ($('tour').hidden) return;
+  placeTour();
+  requestAnimationFrame(followTour);
 }
 
 function showTourStep() {
   const [id, text] = tour.steps[tour.i];
   const target = $(id);
+  // Si el paso desapareció (la pestaña cambió), se termina el recorrido.
+  if (!target || !target.getClientRects().length) return endTour();
+  $('tour-text').textContent = text;
+  $('tour-count').textContent = `${tour.i + 1} de ${tour.steps.length}`;
+  $('tour-next').textContent = tour.i === tour.steps.length - 1 ? 'Entendido' : 'Siguiente';
   target.scrollIntoView({ block: 'center', behavior: state.settings.reduceMotion ? 'auto' : 'smooth' });
-  requestAnimationFrame(() => {
-    const r = target.getBoundingClientRect();
-    const spot = $('tour-spot');
-    spot.style.left = `${r.left - 6}px`;
-    spot.style.top = `${r.top - 6}px`;
-    spot.style.width = `${r.width + 12}px`;
-    spot.style.height = `${r.height + 12}px`;
-    const bubble = $('tour-bubble');
-    $('tour-text').textContent = text;
-    $('tour-count').textContent = `${tour.i + 1} de ${tour.steps.length}`;
-    $('tour-next').textContent = tour.i === tour.steps.length - 1 ? 'Entendido' : 'Siguiente';
-    const below = r.bottom + 180 < window.innerHeight;
-    bubble.style.top = `${below ? r.bottom + 14 : Math.max(12, r.top - bubble.offsetHeight - 14)}px`;
-    bubble.style.left = `${Math.min(window.innerWidth - bubble.offsetWidth - 12, Math.max(12, r.left))}px`;
-    $('tour-next').focus();
-  });
+  tour.lastKey = null;
+  placeTour();
+  $('tour-next').focus({ preventScroll: true });
 }
 
 function endTour() {
