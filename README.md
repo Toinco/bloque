@@ -35,7 +35,31 @@ App de escritorio para crear y hostear servers de Minecraft (Java Edition) y jug
 
 Ojo: en Minecraft 26 los mundos guardan las estadísticas en `players/stats`; desde esta versión Bloque las lee bien.
 
-### Actualizaciones entre amigos
+### Solo para invitados y actualizaciones desde GitHub
+
+- **El código** está en el repo privado `Toinco/bloque`. Solo lo ve Thiago.
+- **Las versiones** (apps armadas) y la lista de invitados están en otro repo privado, `Toinco/bloque-releases`, sin código. La app lo lee con la GitHub App "Bloque-Toinco", instalada solo en ese repo y solo para leer. Su llave (`src/main/github-app.pem`) no se sube a git: está solo en la compu de Thiago y va adentro de la app al armarla. Si se pierde, se genera otra en github.com/settings/apps/bloque-toinco → Credentials.
+- **Invitados**: cada uno pone su código una sola vez al abrir Bloque. Sin código válido, la app no abre. Sin internet sigue abriendo hasta 14 días desde la última comprobación.
+
+```bash
+npm run invitar -- "Nombre"   # crea un código y lo muestra
+npm run quitar -- "Nombre"    # le quita el acceso (su Bloque se bloquea)
+npm run invitados             # lista quién tiene acceso y sus códigos
+```
+
+Los códigos se guardan solo en esta compu, en `invitaciones.local.json` (no se sube a GitHub). En GitHub queda solo su huella.
+
+**Publicar una versión nueva**: subí `version` en `package.json` y corré
+
+```bash
+npm run release -- "Qué cambió"
+```
+
+Arma Mac y Windows, sube el código a `Toinco/bloque` y publica la versión en `Toinco/bloque-releases`. Las apps de los invitados la ven en unos minutos y muestran el botón **Actualizar**. Las versiones con guion (`0.5.0-beta.1`) solo las ven los que eligieron el canal beta.
+
+En modo desarrollo (`npm start`) no se pide código; para probar la pantalla: `BLOQUE_GATE=1 npm start`.
+
+### Actualizaciones entre amigos (carpeta compartida)
 
 Cada Bloque con "Pasarle mi versión de Bloque a mis amigos" activado deja una copia de sí mismo en `bloque-app/` dentro de cada carpeta compartida, y los demás la encuentran ahí y se actualizan. Para publicar a mano las versiones recién armadas (Mac y Windows a la vez):
 

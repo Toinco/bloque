@@ -95,8 +95,9 @@ function installedAppPath() {
 }
 
 class Updater {
-  constructor({ app, dataDir, settings, machine }) {
+  constructor({ app, dataDir, settings, machine, github }) {
     this.app = app;
+    this.github = github;
     this.dataDir = dataDir;
     this.settings = settings;
     this.machine = machine;
@@ -134,6 +135,11 @@ class Updater {
         if (!best || compareVersions(info.version, best.version) > 0) best = { ...info, folder, dir, beta: isBeta(info.version) };
       }
     }
+    // Las versiones publicadas en el repo de GitHub.
+    if (this.github) {
+      const info = await this.github.latest(platformKey(), { beta: this.settings.get().updateChannel === 'beta' }).catch(() => null);
+      if (info && compareVersions(info.version, this.version()) > 0 && (!best || compareVersions(info.version, best.version) > 0)) best = { ...info, beta: isBeta(info.version) };
+    }
     this.available = best;
     return best;
   }
@@ -148,8 +154,13 @@ class Updater {
     await fs.promises.rm(work, { recursive: true, force: true });
     await fs.promises.mkdir(work, { recursive: true });
     const zip = path.join(work, info.file);
-    await fs.promises.copyFile(path.join(info.folder, info.dir || DIR, info.file), zip);
-    if ((await sha256(zip)) !== info.sha256) throw new Error('La actualización todavía se está sincronizando. Probá en un rato.');
+    if (info.github) {
+      await this.github.download(info, zip);
+      if (info.sha256 && (await sha256(zip)) !== info.sha256) throw new Error('La actualización se bajó mal. Probá de nuevo.');
+    } else {
+      await fs.promises.copyFile(path.join(info.folder, info.dir || DIR, info.file), zip);
+      if ((await sha256(zip)) !== info.sha256) throw new Error('La actualización todavía se está sincronizando. Probá en un rato.');
+    }
     const extracted = path.join(work, 'nueva');
     await fs.promises.mkdir(extracted);
     const target = installedAppPath();

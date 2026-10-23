@@ -114,7 +114,7 @@ function renderSidebar() {
   $('update-card').hidden = !update;
   if (update) {
     $('update-version').textContent = update.version;
-    $('update-by').textContent = `La compartió ${shortName(update.by)}`;
+    $('update-by').textContent = update.github ? 'Versión nueva publicada' : `La compartió ${shortName(update.by)}`;
   }
 }
 

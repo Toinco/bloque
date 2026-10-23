@@ -16,6 +16,7 @@ const { Activity } = require('./core/activity');
 const { Monitor } = require('./core/monitor');
 const { Worlds } = require('./core/world');
 const { Updater } = require('./core/updater');
+const { GithubAccess } = require('./core/github');
 const { playerStats } = require('./core/stats');
 const { diagnose } = require('./core/diagnose');
 const disk = require('./core/disk');
@@ -56,6 +57,8 @@ let activity = null;
 let monitor = null;
 let worlds = null;
 let updater = null;
+let github = null;
+let gateWin = null;
 let features = null;
 let binDir = null;
 // Trabajo que sigue al apagar el server (backup y, si es compartido, subirlo).
@@ -405,10 +408,19 @@ async function sharedLoop() {
   if (Date.now() - lastUpdateCheck > UPDATE_CHECK_MS) {
     lastUpdateCheck = Date.now();
     const before = updater.available && updater.available.version;
+    // Si el dueño borró este código, Bloque se cierra (con el server apagado).
+    if (gateEnabled()) {
+      const access = await github.check().catch(() => null);
+      if (access && access.reason === 'denied' && !runner.proc) {
+        notify('Bloque', 'Tu código de invitación ya no está habilitado.');
+        app.quit();
+        return;
+      }
+    }
     const found = await updater.check(folders).catch(() => null);
     send('update:state', found);
     if (found && found.version !== before) {
-      notify('Hay una versión nueva de Bloque', `La ${found.version} la compartió ${found.by}. Abrí Bloque para instalarla.`);
+      notify('Hay una versión nueva de Bloque', found.github ? `Salió la ${found.version}. Abrí Bloque para instalarla.` : `La ${found.version} la compartió ${found.by}. Abrí Bloque para instalarla.`);
       if (settings.get().autoInstallUpdates && !runner.proc) installUpdate().catch(() => {});
     }
   }
@@ -1136,8 +1148,59 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
+// ---------- Entrada: solo cuentas de GitHub con acceso al repo ----------
+
+// En desarrollo (npm start) no se pide, salvo con BLOQUE_GATE=1 para probarla.
+function gateEnabled() {
+  return github.configured() && (app.isPackaged || process.env.BLOQUE_GATE === '1');
+}
+
+// Muestra la pantalla de entrada hasta que pongan un código de invitación válido.
+// Devuelve false si la persona cerró la ventana sin entrar.
+async function passGate() {
+  if (!gateEnabled()) return true;
+  let status = await github.check();
+  if (status.ok) return true;
+  return new Promise((resolve) => {
+    let done = false;
+    const finish = (ok) => {
+      if (done) return;
+      done = true;
+      ipcMain.removeHandler('gate:status');
+      ipcMain.removeHandler('gate:enter');
+      resolve(ok);
+    };
+    ipcMain.handle('gate:status', () => status);
+    ipcMain.handle('gate:enter', async (_e, code) => {
+      status = await github.check({ code: String(code || '') });
+      if (status.ok) finish(true);
+      return status;
+    });
+    gateWin = new BrowserWindow({
+      width: 460,
+      height: 420,
+      resizable: false,
+      title: 'Bloque',
+      backgroundColor: '#101318',
+      titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
+      webPreferences: { preload: path.join(__dirname, 'gate-preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
+    });
+    gateWin.setMenuBarVisibility(false);
+    gateWin.loadFile(path.join(__dirname, '..', 'renderer', 'gate.html'));
+    gateWin.on('closed', () => {
+      gateWin = null;
+      finish(false);
+    });
+  });
+}
+
 app.whenReady().then(async () => {
   const dataDir = app.getPath('userData');
+  github = new GithubAccess({ dataDir });
+  if (!(await passGate())) {
+    app.exit(0);
+    return;
+  }
   binDir = app.isPackaged ? path.join(process.resourcesPath, 'bin') : path.join(__dirname, '..', '..', 'bin');
   if (process.platform === 'darwin' && !app.isPackaged) app.dock.setIcon(path.join(__dirname, 'assets', 'icon.png'));
   store = new ServerStore(dataDir);
@@ -1150,7 +1213,7 @@ app.whenReady().then(async () => {
   activity = new Activity(dataDir, () => shared.me());
   monitor = new Monitor(runner, store);
   worlds = new Worlds(store, runner);
-  updater = new Updater({ app, dataDir, settings, machine: () => shared.me() });
+  updater = new Updater({ app, dataDir, settings, machine: () => shared.me(), github });
   await settings.load();
   await tunnel.init();
   features = createFeatures({
@@ -1261,6 +1324,7 @@ app.whenReady().then(async () => {
   setInterval(() => features.tick().catch(() => {}), AUTOMATION_MS);
   buildMenu();
   createWindow();
+  if (gateWin) gateWin.destroy();
   createTray();
   setInterval(() => automationTick().catch(() => {}), AUTOMATION_MS);
   sharedLoop().catch(() => {});
@@ -1285,5 +1349,6 @@ app.on('before-quit', (event) => {
 });
 
 app.on('window-all-closed', () => {
+  if (!win) return; // la pantalla de entrada maneja su propio cierre
   if (!settings || !settings.get().keepInTray || appQuitting) app.quit();
 });

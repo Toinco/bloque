@@ -5,6 +5,10 @@
   "description": "Crea y hostea servers de Minecraft para jugar con amigos",
   "main": "src/main/main.js",
   "private": true,
+  "bloqueGithub": {
+    "releases": "Toinco/bloque-releases",
+    "appId": "5435066"
+  },
   "scripts": {
     "start": "electron .",
     "test": "node scripts/smoke-test.js",
@@ -14,7 +18,12 @@
     "publish-update": "node scripts/publish-update.js",
     "build-plugin": "node scripts/build-plugin.js",
     "test:core": "node scripts/core-test.js",
-    "test:ui": "node scripts/ui-test.js"
+    "test:ui": "node scripts/ui-test.js",
+    "release": "npm run dist:mac && npm run dist:win && node scripts/release-github.js",
+    "release:solo-publicar": "node scripts/release-github.js",
+    "invitar": "node scripts/invitar.js invitar",
+    "quitar": "node scripts/invitar.js quitar",
+    "invitados": "node scripts/invitar.js lista"
   },
   "devDependencies": {
     "electron": "^38.0.0",
