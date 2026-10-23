@@ -19,7 +19,7 @@ async function main() {
   } else {
     const list = await invites.list();
     if (!list.length) console.log('Todavía no invitaste a nadie: npm run invitar -- "Nombre"');
-    for (const i of list) console.log(`  ${i.nombre.padEnd(20)} ${i.code || '(código en otra compu)'}   desde ${i.desde}`);
+    for (const i of list) console.log(`  ${(i.nombre + (i.admin ? ' (admin)' : '')).padEnd(20)} ${i.code || '(código en otra compu)'}   desde ${i.desde}`);
   }
 }
 

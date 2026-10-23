@@ -82,7 +82,7 @@ class Invites {
   async list() {
     const { data } = await this.read();
     const codes = this.codes();
-    return data.invitados.map((i) => ({ nombre: i.nombre, desde: i.desde, code: codes[i.nombre] || null }));
+    return data.invitados.map((i) => ({ nombre: i.nombre, desde: i.desde, admin: Boolean(i.admin), code: codes[i.nombre] || null }));
   }
 
   async add(name) {
@@ -101,6 +101,7 @@ class Invites {
     const file = await this.read();
     const match = file.data.invitados.find((i) => i.nombre.toLowerCase() === String(name).toLowerCase());
     if (!match) throw new Error(`No hay nadie invitado con el nombre "${name}".`);
+    if (match.admin) throw new Error(`${match.nombre} es admin: no se puede quitar.`);
     file.data.invitados = file.data.invitados.filter((i) => i !== match);
     await this.write(file, `Acceso: quitar a ${match.nombre}`);
     const codes = this.codes();

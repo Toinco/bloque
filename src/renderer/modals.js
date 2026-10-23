@@ -217,6 +217,12 @@ async function loadInvites() {
     name.innerHTML = '<strong></strong> <span class="muted small"></span>';
     name.firstChild.textContent = inv.nombre;
     name.lastChild.textContent = `desde ${inv.desde}`;
+    if (inv.admin) {
+      const badge = document.createElement('span');
+      badge.className = 'invite-admin';
+      badge.textContent = 'Admin';
+      name.insertBefore(badge, name.lastChild);
+    }
     const code = document.createElement('code');
     code.textContent = inv.code || '(código en otra compu)';
     row.append(name, code);
@@ -230,6 +236,8 @@ async function loadInvites() {
       });
       row.append(copy);
     }
+    box.append(row);
+    if (inv.admin) continue;
     const remove = document.createElement('button');
     remove.className = 'btn btn-ghost';
     remove.textContent = 'Quitar';
@@ -246,7 +254,6 @@ async function loadInvites() {
       }
     });
     row.append(remove);
-    box.append(row);
   }
 }
 
