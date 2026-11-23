@@ -817,7 +817,7 @@ let backupBusy = false;
 
 async function loadHistory() {
   loadBackups();
-  loadVersions();
+  loadSharedVersions();
   loadActivity();
 }
 
@@ -925,7 +925,7 @@ async function restoreBackup(backup) {
   await loadBackups();
 }
 
-async function loadVersions() {
+async function loadSharedVersions() {
   const server = selected();
   $('versions-section').hidden = !server || !server.shared;
   if (!server || !server.shared) return;

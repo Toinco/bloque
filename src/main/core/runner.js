@@ -184,6 +184,9 @@ class ServerRunner extends EventEmitter {
       const javaNote = major !== meta.javaMajor || gc !== 'g1' ? `, Java ${major}${gc === 'zgc' ? ' con ZGC' : ''}` : '';
       this.pushLine(`Prendiendo ${meta.name} (${meta.type} ${meta.mcVersion}, ${meta.ramMb} MB de RAM${javaNote})...`, 'info');
       this.proc = spawn(java, args, { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] });
+      // Si el server se cierra justo cuando se le manda un comando, escribir
+      // falla con EPIPE: se ignora en vez de tirar abajo la app.
+      this.proc.stdin.on('error', () => {});
     } catch (err) {
       this.serverId = null;
       this.startedAt = null;

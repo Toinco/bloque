@@ -142,6 +142,7 @@ class SeedPreview {
   generate(java, dir, jarFile, onProgress) {
     return new Promise((resolve, reject) => {
       const proc = spawn(java, ['-Xmx2G', '-jar', jarFile, 'nogui'], { cwd: dir });
+      proc.stdin.on('error', () => {});
       this.proc = proc;
       let ready = false;
       let finished = false;

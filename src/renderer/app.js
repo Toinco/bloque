@@ -434,11 +434,7 @@ function lineVisible(node) {
   return !consoleSearch || node.textContent.toLowerCase().includes(consoleSearch);
 }
 
-function appendLine(line) {
-  const box = $('console');
-  const empty = box.querySelector('.console-empty');
-  if (empty) empty.remove();
-  const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+function lineNode(line) {
   const kind = lineKind(line);
   const node = el('div', `line ${kind}`, line.text);
   if ((kind === 'err' || kind === 'warn') && explainLine(line.text)) {
@@ -448,19 +444,47 @@ function appendLine(line) {
     node.setAttribute('role', 'button');
   }
   if (!lineVisible(node)) node.hidden = true;
-  box.append(node);
-  while (box.childElementCount > MAX_CONSOLE_LINES) box.firstElementChild.remove();
+  return node;
+}
+
+// Las líneas nuevas se juntan y se agregan una vez por cuadro: con mods, el
+// server puede escribir miles de líneas seguidas, y medir el scroll en cada una
+// trababa la ventana.
+let pendingLines = [];
+let flushQueued = false;
+
+function appendLine(line) {
+  pendingLines.push(line);
+  if (pendingLines.length > MAX_CONSOLE_LINES) pendingLines.splice(0, pendingLines.length - MAX_CONSOLE_LINES);
+  if (flushQueued) return;
+  flushQueued = true;
+  requestAnimationFrame(flushLines);
+}
+
+function flushLines() {
+  flushQueued = false;
+  const lines = pendingLines;
+  pendingLines = [];
+  if (!lines.length) return;
+  const box = $('console');
+  const empty = box.querySelector('.console-empty');
+  if (empty) empty.remove();
+  const stick = box.scrollHeight - box.scrollTop - box.clientHeight < 40;
+  const fragment = document.createDocumentFragment();
+  for (const line of lines) fragment.append(lineNode(line));
+  box.append(fragment);
+  for (let extra = box.childElementCount - MAX_CONSOLE_LINES; extra > 0; extra--) box.firstElementChild.remove();
   if (stick) box.scrollTop = box.scrollHeight;
 }
 
 function resetConsole(lines) {
   const box = $('console');
-  box.replaceChildren();
+  pendingLines = [];
   if (!lines.length) {
-    box.append(el('div', 'console-empty', 'Acá vas a ver lo que pasa en el server cuando lo prendas.'));
+    box.replaceChildren(el('div', 'console-empty', 'Acá vas a ver lo que pasa en el server cuando lo prendas.'));
     return;
   }
-  lines.forEach(appendLine);
+  box.replaceChildren(...lines.slice(-MAX_CONSOLE_LINES).map(lineNode));
   box.scrollTop = box.scrollHeight;
 }
 

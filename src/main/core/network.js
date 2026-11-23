@@ -174,6 +174,7 @@ class BackendPool extends EventEmitter {
     const java = await ensureJava(this.store.dataDir, major);
     const args = [`-Xms${Math.min(1024, meta.ramMb)}M`, `-Xmx${meta.ramMb}M`, ...gcFlags(major, gc), ...extraJavaArgs(meta), ...(await log4jArgs(meta, dir)), '-Dfile.encoding=UTF-8', ...launchArgs(meta)];
     const proc = spawn(java, args, { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] });
+    proc.stdin.on('error', () => {});
     const entry = { id: meta.id, name: meta.name, port, status: 'starting', proc, lines: [] };
     this.procs.set(meta.id, entry);
     const onData = (chunk) => {
@@ -244,6 +245,7 @@ async function firstRun(store, meta) {
   const java = await ensureJava(store.dataDir, meta.javaMajor);
   await new Promise((resolve, reject) => {
     const proc = spawn(java, ['-Xmx512M', '-jar', 'server.jar'], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] });
+    proc.stdin.on('error', () => {});
     let out = '';
     const timer = setTimeout(() => proc.kill(), 120000);
     const onData = (c) => {
