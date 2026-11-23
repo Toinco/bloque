@@ -2698,3 +2698,34 @@ textarea {
   background: var(--grass);
   vertical-align: 1px;
 }
+
+/* Agregar mods, plugins o datapacks arrastrándolos a la pestaña */
+#tab-mods {
+  position: relative;
+}
+.drop-hint {
+  position: absolute;
+  inset: 8px;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 2px dashed var(--accent);
+  border-radius: 10px;
+  background: color-mix(in srgb, var(--panel) 88%, transparent);
+  font-weight: 600;
+  pointer-events: none;
+}
+.drop-hint[hidden] {
+  display: none;
+}
+.add-result {
+  display: grid;
+  gap: 4px;
+}
+.add-result .ok {
+  color: var(--accent);
+}
+.add-result .bad {
+  color: #ffb2a6;
+}

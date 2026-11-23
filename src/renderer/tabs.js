@@ -568,6 +568,7 @@ function renderMods() {
   $('mods-query').placeholder = `Buscar ${word} gratis en Modrinth (por ejemplo: ${example})`;
   $('mods-update-all').hidden = mods.kind !== 'addon';
   $('mods-folder').hidden = mods.kind !== 'addon';
+  $('mods-add-file').hidden = mods.kind === 'resourcepack' || (mods.kind === 'addon' && server.type === 'vanilla');
   $('rp-required-row').hidden = mods.kind !== 'resourcepack';
   $('rp-required').checked = Boolean(server.resourcePack && server.resourcePack.required);
   const notes = {
@@ -674,6 +675,35 @@ async function installMod(addon) {
   }
   await reloadServers();
   await loadMods();
+}
+
+// Agrega mods, plugins o datapacks que ya están en la compu. Sin rutas, abre
+// la ventana para elegirlos; con rutas, vienen de arrastrarlos a la pestaña.
+async function addLocalMods(paths) {
+  const server = selected();
+  if (!server || mods.busy || mods.kind === 'resourcepack') return;
+  if (mods.kind === 'addon' && server.type === 'vanilla') return toast('Los servers Vanilla no aceptan mods ni plugins.', true);
+  mods.busy = true;
+  renderMods();
+  const result = await run(() => sharedCall(server, 'addons:addFiles', server.id, mods.kind, paths || null));
+  mods.busy = false;
+  if (result) showAddResult(server, result);
+  await reloadServers();
+  await loadMods();
+}
+
+function showAddResult(server, { added, skipped }) {
+  const box = $('mods-add-result');
+  const lines = [];
+  if (added.length) {
+    const restart = mods.kind === 'addon' && isActive(server) ? ' Reiniciá el server para usarlos.' : '';
+    lines.push(el('div', 'ok', `Agregado${added.length === 1 ? '' : 's'}: ${added.join(', ')}.${restart}`));
+  }
+  for (const s of skipped) lines.push(el('div', 'bad', `No agregué ${s.file}: ${s.reason}`));
+  box.replaceChildren(...lines);
+  box.hidden = !lines.length;
+  if (added.length && !skipped.length) toast(added.length === 1 ? `${added[0]} agregado.` : `${added.length} archivos agregados.`);
+  else if (!added.length && skipped.length) toast(skipped.length === 1 ? `No agregué ${skipped[0].file}.` : 'No agregué ninguno de los archivos.', true);
 }
 
 async function removeMod(item) {
@@ -1200,6 +1230,7 @@ function bindTabEvents() {
   // Mods
   segmented($('mods-kinds'), 'kind', (kind) => {
     mods = { kind, installed: [], results: [], query: null, busy: false, searched: false };
+    $('mods-add-result').hidden = true;
     $('mods-query').value = '';
     loadMods();
   });
@@ -1212,6 +1243,39 @@ function bindTabEvents() {
     if (server) run(() => api.call('servers:openFolder', server.id, isPaper(server) ? 'plugins' : 'mods'));
   });
   $('mods-update-all').addEventListener('click', updateAllMods);
+  $('mods-add-file').addEventListener('click', () => addLocalMods());
+  // Arrastrar archivos a la pestaña de mods.
+  const modsTab = $('tab-mods');
+  let dragDepth = 0;
+  const hasFiles = (event) => [...(event.dataTransfer ? event.dataTransfer.types : [])].includes('Files');
+  const canDrop = () => mods.kind !== 'resourcepack' && !(mods.kind === 'addon' && selected() && selected().type === 'vanilla');
+  modsTab.addEventListener('dragenter', (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth++;
+    $('mods-drop').hidden = !canDrop();
+  });
+  modsTab.addEventListener('dragover', (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    event.dataTransfer.dropEffect = canDrop() ? 'copy' : 'none';
+  });
+  modsTab.addEventListener('dragleave', () => {
+    dragDepth = Math.max(0, dragDepth - 1);
+    if (!dragDepth) $('mods-drop').hidden = true;
+  });
+  modsTab.addEventListener('drop', (event) => {
+    if (!hasFiles(event)) return;
+    event.preventDefault();
+    dragDepth = 0;
+    $('mods-drop').hidden = true;
+    if (!canDrop()) return toast('Los packs de texturas se eligen desde la búsqueda.', true);
+    const paths = [...event.dataTransfer.files].map((f) => api.pathForFile(f)).filter(Boolean);
+    if (paths.length) addLocalMods(paths);
+  });
+  // Soltar un archivo fuera de la pestaña no hace nada (en vez de intentar abrirlo).
+  document.addEventListener('dragover', (event) => event.preventDefault());
+  document.addEventListener('drop', (event) => event.preventDefault());
   $('rp-required').addEventListener('change', async (event) => {
     const server = selected();
     if (!server || !server.resourcePack) return;

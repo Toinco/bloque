@@ -521,6 +521,7 @@
 
         <!-- Mods / plugins / datapacks / texturas -->
         <div id="tab-mods" role="tabpanel" aria-label="mods" class="tab-panel panel wide" hidden>
+          <div id="mods-drop" class="drop-hint" hidden><span>Soltá los archivos para agregarlos al server</span></div>
           <div id="mods-kinds" class="segmented" role="group">
             <button data-kind="addon" class="active" id="kind-addon">Mods</button>
             <button data-kind="datapack">Datapacks</button>
@@ -545,10 +546,12 @@
               <strong id="mods-installed-title">Instalados</strong>
               <div class="row">
                 <button id="mods-update-all" class="btn">Actualizar todo</button>
+                <button id="mods-add-file" class="btn" title="Para lo que bajaste de otro lado (por ejemplo, CurseForge). También podés arrastrar los archivos a esta pestaña.">Agregar archivo…</button>
                 <button id="mods-folder" class="btn btn-ghost">Abrir carpeta</button>
               </div>
             </div>
             <div id="mods-installed" class="list"></div>
+            <div id="mods-add-result" class="note add-result" hidden></div>
             <p id="mods-note" class="muted small"></p>
             <label id="rp-required-row" class="check-inline" hidden><input id="rp-required" type="checkbox" /> Obligar a usarlo (si no, cada uno elige al entrar)</label>
 

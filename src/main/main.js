@@ -24,7 +24,7 @@ const disk = require('./core/disk');
 const tools = require('./core/tools');
 const modpacks = require('./core/modpacks');
 const { prepareClient } = require('./core/client');
-const { checkCompat, search: searchAddons, installDatapack, listDatapacks, removeDatapack, resourcePackInfo, updateAll, supportsAddons } = require('./core/addons');
+const { addLocalFiles, checkCompat, search: searchAddons, installDatapack, listDatapacks, removeDatapack, resourcePackInfo, updateAll, supportsAddons } = require('./core/addons');
 const { escapeProperty } = require('./core/servers');
 const { createFeatures } = require('./features');
 const { isProxy } = require('./core/versions');
@@ -681,6 +681,29 @@ function registerIpc() {
   handle('addons:list', (id) => store.listAddons(id));
   handle('addons:install', (id, project, title) => mutate(id, () => store.installAddon(id, project, title)));
   handle('addons:remove', (id, file) => mutate(id, () => store.removeAddon(id, file)));
+  // Mods, plugins o datapacks que la persona ya tiene en la compu: los elige
+  // en una ventana o los arrastra a la pestaña (paths llega con las rutas).
+  handle('addons:addFiles', async (id, kind, paths) => {
+    kind = kind === 'datapack' ? 'datapack' : 'addon';
+    let files = Array.isArray(paths) ? paths.filter((p) => typeof p === 'string' && path.isAbsolute(p)) : null;
+    if (!files) {
+      const result = await dialog.showOpenDialog(win, {
+        title: kind === 'datapack' ? 'Elegí los datapacks (.zip)' : 'Elegí los mods o plugins (.jar)',
+        properties: ['openFile', 'multiSelections'],
+        filters: [kind === 'datapack' ? { name: 'Datapacks', extensions: ['zip'] } : { name: 'Mods o plugins', extensions: ['jar'] }],
+      });
+      if (result.canceled || !result.filePaths.length) return null;
+      files = result.filePaths;
+    }
+    if (!files.length) return { added: [], skipped: [] };
+    return mutate(id, async () => {
+      const meta = await store.get(id);
+      const worldDir = kind === 'datapack' ? await store.worldDir(id) : null;
+      const result = await addLocalFiles({ serverDir: store.dir(id), worldDir, meta, kind, files });
+      if (kind === 'datapack' && result.added.length && isRunning(id) && runner.state().status === 'running') runner.sendCommand('reload');
+      return result;
+    });
+  });
   handle('addons:updateAll', (id) =>
     mutate(id, async () => {
       const meta = await store.get(id);

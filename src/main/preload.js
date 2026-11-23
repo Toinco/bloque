@@ -1,7 +1,8 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 const CALLS = [
   'activity:list',
+  'addons:addFiles',
   'addons:install',
   'addons:list',
   'addons:remove',
@@ -201,6 +202,14 @@ const EVENTS = [
 ];
 
 contextBridge.exposeInMainWorld('bloque', {
+  // Ruta en la compu de un archivo arrastrado a la ventana.
+  pathForFile(file) {
+    try {
+      return webUtils.getPathForFile(file) || null;
+    } catch {
+      return null;
+    }
+  },
   async call(channel, ...args) {
     if (!CALLS.includes(channel)) throw new Error(`Canal desconocido: ${channel}`);
     const result = await ipcRenderer.invoke(channel, ...args);

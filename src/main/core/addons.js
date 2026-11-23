@@ -1,6 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { fetchJson, downloadFile } = require('./download');
+const { ZipFile } = require('./zip');
 
 const MODRINTH = 'https://api.modrinth.com/v2';
 
@@ -271,7 +272,111 @@ async function projectsInfo(ids) {
   return fetchJson(`${MODRINTH}/projects?ids=${encodeURIComponent(JSON.stringify(ids))}`);
 }
 
+// ---------- Archivos propios (desde la compu) ----------
+//
+// Para lo que no está en Modrinth (por ejemplo, bajado de CurseForge): se
+// revisa qué es cada archivo antes de copiarlo, así un mod de Forge no termina
+// en un server de Fabric y el server no arranca.
+
+const LOADER_NAMES = { plugin: 'un plugin de Paper/Spigot', velocity: 'un plugin de Velocity', fabric: 'un mod de Fabric', quilt: 'un mod de Quilt', forge: 'un mod de Forge', neoforge: 'un mod de NeoForge', datapack: 'un datapack', resourcepack: 'un pack de texturas' };
+
+// Qué acepta cada tipo de server.
+const ACCEPTS = {
+  paper: ['plugin'],
+  purpur: ['plugin'],
+  folia: ['plugin'],
+  velocity: ['velocity'],
+  fabric: ['fabric'],
+  forge: ['forge'],
+  // NeoForge carga también los mods de Forge de la época de la 1.20.1.
+  neoforge: ['neoforge', 'forge'],
+};
+
+function classifyJar(zip) {
+  if (zip.has('velocity-plugin.json')) return 'velocity';
+  if (zip.has('plugin.yml') || zip.has('paper-plugin.yml')) return 'plugin';
+  if (zip.has('fabric.mod.json')) return 'fabric';
+  if (zip.has('quilt.mod.json')) return 'quilt';
+  if (zip.has('META-INF/neoforge.mods.toml')) return 'neoforge';
+  if (zip.has('META-INF/mods.toml') || zip.has('mcmod.info')) return 'forge';
+  return null;
+}
+
+function classifyZip(zip) {
+  if (zip.has('pack.mcmeta')) return zip.names().some((n) => n.startsWith('data/')) ? 'datapack' : zip.names().some((n) => n.startsWith('assets/')) ? 'resourcepack' : 'datapack';
+  // Error común: comprimir la carpeta en vez de su contenido.
+  if (zip.names().some((n) => /^[^/]+\/pack\.mcmeta$/.test(n))) return 'nested';
+  return null;
+}
+
+// kind: 'addon' (mods o plugins) o 'datapack'. Devuelve lo que se copió y lo
+// que no, con el motivo en palabras simples.
+async function addLocalFiles({ serverDir, worldDir, meta, kind, files }) {
+  const added = [];
+  const skipped = [];
+  for (const source of files) {
+    const name = path.basename(String(source));
+    const fail = (reason) => skipped.push({ file: name, reason });
+    let zip;
+    try {
+      const stat = await fs.promises.stat(source);
+      if (!stat.isFile()) {
+        fail('no es un archivo.');
+        continue;
+      }
+      zip = await ZipFile.open(source);
+    } catch {
+      fail('no se pudo abrir (¿está dañado o no es un .jar/.zip?).');
+      continue;
+    }
+
+    if (kind === 'datapack') {
+      const what = classifyZip(zip);
+      if (what === 'nested') fail('el .zip tiene una carpeta adentro: comprimí el contenido de la carpeta (donde está pack.mcmeta), no la carpeta.');
+      else if (what === 'resourcepack') fail('es un pack de texturas, no un datapack.');
+      else if (what !== 'datapack') fail(classifyJar(zip) ? 'es un mod o plugin: agregalo en la sección de mods/plugins.' : 'no es un datapack (no tiene pack.mcmeta).');
+      else {
+        const dest = path.join(worldDir, 'datapacks', name.toLowerCase().endsWith('.zip') ? name : `${name}.zip`);
+        await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+        await fs.promises.copyFile(source, dest);
+        added.push(path.basename(dest));
+      }
+      continue;
+    }
+
+    const accepts = ACCEPTS[meta.type];
+    if (!accepts) {
+      fail('los servers Vanilla no aceptan mods ni plugins.');
+      continue;
+    }
+    const what = classifyJar(zip);
+    if (!what) {
+      fail(classifyZip(zip) === 'datapack' ? 'es un datapack: agregalo en la sección Datapacks.' : 'no parece un mod ni un plugin de Minecraft.');
+      continue;
+    }
+    if (!accepts.includes(what)) {
+      fail(`es ${LOADER_NAMES[what]} y este server es ${meta.type === 'paper' || meta.type === 'purpur' || meta.type === 'folia' ? 'de plugins' : `de ${meta.type === 'neoforge' ? 'NeoForge' : meta.type === 'forge' ? 'Forge' : meta.type === 'fabric' ? 'Fabric' : 'Velocity'}`}.`);
+      continue;
+    }
+    if (meta.type === 'folia' && what === 'plugin') {
+      const yml = zip.text('plugin.yml') || zip.text('paper-plugin.yml') || '';
+      if (!/^folia-supported:\s*true/m.test(yml)) {
+        fail('no dice que funcione en Folia (la mayoría de los plugins no anda ahí).');
+        continue;
+      }
+    }
+    const dest = path.join(serverDir, target(meta).dir, name.toLowerCase().endsWith('.jar') ? name : `${name}.jar`);
+    await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+    await fs.promises.copyFile(source, dest);
+    added.push(path.basename(dest));
+  }
+  return { added, skipped };
+}
+
 module.exports = {
+  addLocalFiles,
+  classifyJar,
+  classifyZip,
   MODRINTH,
   TARGETS,
   installProject,

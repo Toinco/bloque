@@ -15,8 +15,25 @@ const NAME = 'bloque';
 const released = (meta) => (meta.releaseTime ? Date.parse(meta.releaseTime) : Infinity);
 const since = (meta, date) => released(meta) >= Date.parse(date);
 
+// Se sube cada vez que cambia cómo se escribe el datapack: si en una versión
+// de Minecraft no cargaba, se vuelve a probar con la versión nueva de Bloque.
+const REVISION = 2;
+
 function supported(meta) {
+  const off = meta.datapackOff;
+  if (off && off.mcVersion === meta.mcVersion && off.revision === REVISION) return false;
   return since(meta, '2017-12-01') && meta.type !== 'velocity'; // 1.13
+}
+
+// ¿El server no arrancó por culpa de este datapack? (Minecraft se niega a
+// cargar el mundo si un logro o función está mal escrito.)
+function brokeStartup(lines) {
+  const text = lines.map((l) => l.text).join('\n');
+  return /pack file\/bloque/.test(text) && /Failed to load (datapacks|registries)/.test(text);
+}
+
+async function remove(worldDir) {
+  await fs.promises.rm(path.join(worldDir, 'datapacks', NAME), { recursive: true, force: true });
 }
 
 // Número de formato de datapack según la versión de Minecraft.
@@ -87,6 +104,17 @@ function itemsPredicate(meta, item) {
   return { item: `minecraft:${item}` };
 }
 
+// Qué bicho mató el jugador. El formato cambió varias veces (copiado de los
+// logros del propio juego en cada versión). Si está mal escrito, el server no
+// arranca con el mundo ya creado.
+function killed(meta, mob) {
+  const id = `minecraft:${mob}`;
+  if (since(meta, '2026-09-15')) return { type: 'minecraft:entity_properties', entity: 'this', predicate: { 'minecraft:entity_type': id } }; // 26.3
+  if (since(meta, '2026-06-16')) return [{ condition: 'minecraft:entity_properties', entity: 'this', predicate: { 'minecraft:entity_type': id } }]; // 26.2
+  if (since(meta, '2020-06-23')) return [{ condition: 'minecraft:entity_properties', entity: 'this', predicate: { type: id } }]; // 1.16
+  return { type: id };
+}
+
 function icon(item) {
   return { item: `minecraft:${item}`, id: `minecraft:${item}` };
 }
@@ -95,8 +123,8 @@ function icon(item) {
 function achievements(meta) {
   const list = [
     { key: 'primer_diamante', title: 'Brillito', text: 'Conseguí tu primer diamante', icon: 'diamond', frame: 'task', criteria: { diamante: { trigger: 'minecraft:inventory_changed', conditions: { items: [itemsPredicate(meta, 'diamond')] } } } },
-    { key: 'primer_dragon', title: 'Matadragones', text: 'Derrotá al dragón del End', icon: 'dragon_head', frame: 'challenge', criteria: { dragon: { trigger: 'minecraft:player_killed_entity', conditions: { entity: { type: 'minecraft:ender_dragon' } } } } },
-    { key: 'primer_wither', title: 'Sin cabeza', text: 'Derrotá al Wither', icon: 'nether_star', frame: 'challenge', criteria: { wither: { trigger: 'minecraft:player_killed_entity', conditions: { entity: { type: 'minecraft:wither' } } } } },
+    { key: 'primer_dragon', title: 'Matadragones', text: 'Derrotá al dragón del End', icon: 'dragon_head', frame: 'challenge', criteria: { dragon: { trigger: 'minecraft:player_killed_entity', conditions: { entity: killed(meta, 'ender_dragon') } } } },
+    { key: 'primer_wither', title: 'Sin cabeza', text: 'Derrotá al Wither', icon: 'nether_star', frame: 'challenge', criteria: { wither: { trigger: 'minecraft:player_killed_entity', conditions: { entity: killed(meta, 'wither') } } } },
     { key: 'fundador', title: 'Fundador', text: 'Uno de los primeros en entrar al server', icon: 'oak_sapling', frame: 'task', app: true },
     { key: 'diez_horas', title: 'Habitué', text: 'Jugá 10 horas en el server', icon: 'clock', frame: 'task', app: true },
     { key: 'cien_horas', title: 'Vive acá', text: 'Jugá 100 horas en el server', icon: 'golden_apple', frame: 'challenge', app: true },
@@ -104,7 +132,7 @@ function achievements(meta) {
     { key: 'fiestero', title: 'Fiestero', text: 'Ganá un evento del modo fiesta', icon: 'firework_rocket', frame: 'goal', app: true },
   ];
   if (since(meta, '2022-06-07')) {
-    list.splice(3, 0, { key: 'primer_warden', title: 'Silencio total', text: 'Derrotá a un Warden', icon: 'sculk_shrieker', frame: 'challenge', criteria: { warden: { trigger: 'minecraft:player_killed_entity', conditions: { entity: { type: 'minecraft:warden' } } } } });
+    list.splice(3, 0, { key: 'primer_warden', title: 'Silencio total', text: 'Derrotá a un Warden', icon: 'sculk_shrieker', frame: 'challenge', criteria: { warden: { trigger: 'minecraft:player_killed_entity', conditions: { entity: killed(meta, 'warden') } } } });
   }
   return list;
 }
@@ -125,13 +153,14 @@ function advancementJson(meta, a) {
   };
 }
 
-function rootJson() {
+function rootJson(meta) {
   return {
     display: {
       icon: icon('bell'),
       title: 'Logros del grupo',
       description: 'Los logros propios de este server',
-      background: 'minecraft:textures/gui/advancements/backgrounds/adventure.png',
+      // Desde la 1.21.5 el fondo se nombra sin "textures/" ni ".png".
+      background: since(meta, '2025-03-25') ? 'minecraft:gui/advancements/backgrounds/adventure' : 'minecraft:textures/gui/advancements/backgrounds/adventure.png',
       frame: 'task',
       show_toast: false,
       announce_to_chat: false,
@@ -161,7 +190,7 @@ async function write(worldDir, meta) {
     await fs.promises.mkdir(path.join(root, 'data', NAME, fn), { recursive: true });
     await fs.promises.writeFile(path.join(root, 'data', NAME, fn, 'tick.mcfunction'), tickFunction(zones));
     await writeJson(path.join(root, 'data', 'minecraft', 'tags', tags, 'tick.json'), { values: ['bloque:tick'] });
-    await writeJson(path.join(root, 'data', NAME, adv, 'grupo', 'raiz.json'), rootJson());
+    await writeJson(path.join(root, 'data', NAME, adv, 'grupo', 'raiz.json'), rootJson(meta));
     for (const a of achievements(meta)) await writeJson(path.join(root, 'data', NAME, adv, 'grupo', `${a.key}.json`), advancementJson(meta, a));
   }
   return true;
@@ -187,4 +216,4 @@ async function playerAchievements(worldDir, uuid) {
   return { ours: [], vanilla: 0 };
 }
 
-module.exports = { write, supported, achievements, playerAchievements, mcmeta, zoneSelector, tickFunction };
+module.exports = { REVISION, brokeStartup, remove, write, supported, achievements, playerAchievements, mcmeta, zoneSelector, tickFunction };

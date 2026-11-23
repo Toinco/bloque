@@ -119,10 +119,12 @@ function createFeatures(ctx) {
       return { trial: null, notes: [`Red: ${pool.state().length} servers prendidos detrás de Velocity.`] };
     }
     const dir = store.dir(meta.id);
-    // Datapack propio (zonas y logros) y plugin del chat.
-    if (datapack.supported(meta) && (await worldFolders(dir).catch(() => [])).length) {
-      await datapack.write(await store.worldDir(meta.id), meta).catch(() => {});
-    } else if (datapack.supported(meta)) {
+    // Datapack propio (zonas y logros) y plugin del chat. Se relee el server
+    // por si recién se marcó que el datapack no anda (reinicio tras una caída).
+    const fresh = await store.get(meta.id).catch(() => meta);
+    if (datapack.supported(fresh) && (await worldFolders(dir).catch(() => [])).length) {
+      await datapack.write(await store.worldDir(meta.id), fresh).catch(() => {});
+    } else if (datapack.supported(fresh)) {
       // Mundo nuevo: el datapack se pone apenas se genera, al quedar listo.
       meta.writeDatapackOnReady = true;
     }
@@ -176,6 +178,13 @@ function createFeatures(ctx) {
     await health.flush(id).catch(() => {});
     if (status === 'crashed') health.event(id, 'crash');
     else health.event(id, 'stop');
+    // Si el datapack de Bloque no deja arrancar el mundo, se saca para que el
+    // server vuelva a prender (sin zonas ni logros del grupo en esta versión).
+    if (meta && status === 'crashed' && datapack.brokeStartup(runner.lines)) {
+      await datapack.remove(await store.worldDir(id)).catch(() => {});
+      await store.setFlags(id, { datapackOff: { mcVersion: meta.mcVersion, revision: datapack.REVISION } }).catch(() => {});
+      runner.pushLine('Bloque sacó su datapack (zonas y logros del grupo) porque no anda con esta versión de Minecraft. Prendé el server de nuevo y va a arrancar.', 'info');
+    }
     party.stop();
     if (meta && isProxy(meta)) await ipc.stopNetwork(meta).catch(() => {});
     if (meta && session && session.id === id && session.javaKey) {
