@@ -172,6 +172,7 @@ function renderMapSide() {
   $('map-spawn').textContent = `X ${info.spawn.x}, Z ${info.spawn.z}${info.pendingWorld && info.pendingWorld.spawn ? ' (se aplica al prender)' : ''}`;
   $('map-border').textContent = info.border ? `${info.border.size.toLocaleString('es')} × ${info.border.size.toLocaleString('es')} bloques, centrado en X ${info.border.x}, Z ${info.border.z}` : 'Sin borde (el mundo es casi infinito)';
   $('map-border-off').hidden = !info.border;
+  $('map-spawn-undo').hidden = !info.canUndoSpawn;
   $('map-zones').replaceChildren(
     ...(mapEd.zones.length
       ? mapEd.zones.map((z, i) => {
@@ -210,10 +211,15 @@ function renderMapSide() {
               mapEd.cz = (z.z1 + z.z2) / 2;
               drawMap();
             }),
-            button('Borrar', 'btn btn-ghost', () => {
-              mapEd.zones.splice(i, 1);
+            button('Borrar', 'btn btn-ghost', async () => {
+              const [gone] = mapEd.zones.splice(i, 1);
               renderMapSide();
               drawMap();
+              if (!(await mapSaveZones(`Zona "${gone.name}" borrada.`))) {
+                mapEd.zones.splice(i, 0, gone);
+                renderMapSide();
+                drawMap();
+              }
             }),
           );
           box.append(name, allowed, row);
@@ -228,10 +234,38 @@ async function mapClickSpawn(world) {
   if (!result) return;
   mapEd.info.spawn = { x: Math.round(world.x), z: Math.round(world.z), y: result.y };
   if (!result.applied) mapEd.info.pendingWorld = { ...(mapEd.info.pendingWorld || {}), spawn: true };
+  mapEd.info.canUndoSpawn = true;
   renderMapSide();
   drawMap();
   setMapTool('move');
   toast(result.applied ? 'Spawn cambiado.' : 'Spawn guardado: se aplica cuando prendas el server.');
+}
+
+async function mapUndoSpawn() {
+  const result = await run(() => sharedCall(selected(), 'world:undoSpawn', mapEd.serverId));
+  if (!result) return;
+  mapEd.info.spawn = { ...mapEd.info.spawn, ...result.spawn };
+  if (mapEd.info.pendingWorld) {
+    if (result.pending) mapEd.info.pendingWorld.spawn = true;
+    else delete mapEd.info.pendingWorld.spawn;
+  }
+  mapEd.info.canUndoSpawn = Boolean(result.pending);
+  mapEd.cx = result.spawn.x;
+  mapEd.cz = result.spawn.z;
+  renderMapSide();
+  drawMap();
+  toast(result.applied ? 'El spawn volvió a donde estaba.' : result.pending ? 'El spawn vuelve a donde estaba cuando prendas el server.' : 'Cambio del spawn cancelado.');
+}
+
+// Guarda las zonas como están en la lista (al borrar una, se guarda al toque).
+async function mapSaveZones(message) {
+  const saved = await run(() => sharedCall(selected(), 'world:setZones', mapEd.serverId, mapEd.zones));
+  if (!saved) return false;
+  mapEd.zones = saved;
+  renderMapSide();
+  drawMap();
+  if (message) toast(message);
+  return true;
 }
 
 async function mapSetBorder(border) {
@@ -320,14 +354,8 @@ function bindMapEditor() {
     drawMap();
   });
   $('map-border-off').addEventListener('click', () => mapSetBorder(null));
-  $('map-zones-save').addEventListener('click', async () => {
-    const saved = await run(() => sharedCall(selected(), 'world:setZones', mapEd.serverId, mapEd.zones));
-    if (!saved) return;
-    mapEd.zones = saved;
-    renderMapSide();
-    drawMap();
-    toast(isActive(selected()) ? 'Zonas guardadas y activas.' : 'Zonas guardadas: se activan cuando prendas el server.');
-  });
+  $('map-zones-save').addEventListener('click', () => mapSaveZones(isActive(selected()) ? 'Zonas guardadas y activas.' : 'Zonas guardadas: se activan cuando prendas el server.'));
+  $('map-spawn-undo').addEventListener('click', mapUndoSpawn);
   window.addEventListener('resize', () => {
     if (!$('modal-mapeditor').hidden) {
       resizeMap();

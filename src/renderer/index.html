@@ -517,6 +517,19 @@
             </div>
             <div id="version-report" class="panel" hidden></div>
           </div>
+
+          <div id="type-card" class="card panel">
+            <div class="section-head">
+              <strong>Tipo de server</strong>
+              <span id="type-current" class="muted small"></span>
+            </div>
+            <p class="muted small">Pasalo a Fabric, Forge o NeoForge para usar mods, o a Paper para usar plugins. El mundo se mantiene y antes se hace un backup.</p>
+            <div class="row">
+              <select id="type-select" class="narrow"></select>
+              <button id="type-change" class="btn">Cambiar</button>
+            </div>
+            <p id="type-note" class="muted small"></p>
+          </div>
         </div>
 
         <!-- Mods / plugins / datapacks / texturas -->
@@ -528,8 +541,9 @@
             <button data-kind="resourcepack">Texturas</button>
           </div>
           <p id="mods-vanilla" class="note" hidden>
-            Los servers Vanilla no aceptan mods ni plugins (sí datapacks y texturas). Para usarlos, creá un server con Paper
-            (plugins) o con Fabric, Forge o NeoForge (mods).
+            Los servers Vanilla no aceptan mods ni plugins (sí datapacks y texturas). Para usarlos, pasá este server a Paper
+            (plugins) o a Fabric, Forge o NeoForge (mods): el mundo se mantiene.
+            <button id="mods-vanilla-change" type="button" class="btn">Cambiar el tipo de este server</button>
           </p>
           <div id="mods-body" class="panel">
             <div id="modprofiles-row" class="row profiles-row" hidden>
@@ -553,7 +567,7 @@
             <div id="mods-installed" class="list"></div>
             <div id="mods-add-result" class="note add-result" hidden></div>
             <p id="mods-note" class="muted small"></p>
-            <label id="rp-required-row" class="check-inline" hidden><input id="rp-required" type="checkbox" /> Obligar a usarlo (si no, cada uno elige al entrar)</label>
+            <label id="rp-required-row" class="check-inline" hidden><input id="rp-required" type="checkbox" /> Obligar a todos a usarlo (si no, cada uno elige al entrar)</label>
 
             <form id="mods-search" class="row">
               <input id="mods-query" type="text" autocomplete="off" spellcheck="false" />
@@ -1186,11 +1200,12 @@
             <div class="panel">
               <strong>Spawn</strong>
               <span id="map-spawn" class="muted small"></span>
+              <button id="map-spawn-undo" class="btn self-start" hidden>Volver al spawn anterior</button>
             </div>
             <div class="panel">
               <strong>Borde del mundo</strong>
               <span id="map-border" class="muted small"></span>
-              <button id="map-border-off" class="btn btn-ghost self-start">Sin borde</button>
+              <button id="map-border-off" class="btn self-start">Quitar el borde</button>
             </div>
             <div class="panel">
               <strong>Zonas protegidas</strong>

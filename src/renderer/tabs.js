@@ -249,6 +249,7 @@ function renderWorldState() {
   $('world-lock').hidden = !elsewhere;
   $('world-lock').textContent = elsewhere ? `${shortName(sharedStatus(server).host)} tiene el server prendido. Los cambios del mundo se pueden hacer cuando lo apague.` : '';
   for (const id of ['world-save', 'world-new-toggle', 'import-folder', 'import-zip', 'version-check']) $(id).disabled = elsewhere;
+  updateTypeButton(server);
 
   // Mundos
   $('world-list').replaceChildren(
@@ -456,6 +457,7 @@ async function fillVersionSelect() {
   const server = selected();
   if (!server) return;
   $('version-current').textContent = `Ahora: ${typeLabel(server.type)} ${server.mcVersion}`;
+  fillTypeSelect();
   const select = $('version-select');
   try {
     const versions = await loadVersions(server.type);
@@ -465,6 +467,60 @@ async function fillVersionSelect() {
   } catch {
     select.replaceChildren(new Option('No pude cargar las versiones', ''));
   }
+}
+
+// ---------- Tipo de server ----------
+
+function fillTypeSelect() {
+  const server = selected();
+  if (!server) return;
+  const proxy = server.type === 'velocity';
+  $('type-card').hidden = proxy;
+  if (proxy) return;
+  $('type-current').textContent = `Ahora: ${typeLabel(server.type)}`;
+  const previous = $('type-select').value;
+  $('type-select').replaceChildren(
+    ...TYPE_INFO.filter((t) => t.type !== server.type).map((t) => new Option(`${typeLabel(t.type)}: ${t.text}`, t.type)),
+  );
+  if (previous && previous !== server.type) $('type-select').value = previous;
+  $('type-select').disabled = Boolean(server.modpack);
+  updateTypeButton(server);
+}
+
+// Se llama también cuando el server se prende o se apaga.
+function updateTypeButton(server) {
+  const blocked = server.modpack ? 'Este server es un modpack: sus mods necesitan su tipo de server.' : isActive(server) ? 'Apagá el server para cambiarle el tipo.' : '';
+  $('type-change').disabled = Boolean(blocked) || hostedElsewhere(server);
+  $('type-note').textContent = blocked;
+}
+
+async function changeType() {
+  const server = selected();
+  const type = $('type-select').value;
+  if (!server || !type) return;
+  if (isActive(server)) return toast('Apagá el server para cambiarle el tipo.', true);
+  const toPlugins = ['paper', 'purpur', 'folia'].includes(type);
+  const hasAddons = server.type !== 'vanilla';
+  const ok = await confirmDialog({
+    title: `Pasar a ${typeLabel(type)}`,
+    text: [
+      `El server pasa de ${typeLabel(server.type)} a ${typeLabel(type)} con la misma versión (${server.mcVersion}) y el mismo mundo. Antes se hace un backup.`,
+      hasAddons ? `Los ${['paper', 'purpur', 'folia'].includes(server.type) ? 'plugins' : 'mods'} que tiene no sirven en ${typeLabel(type)}: quedan guardados en una carpeta aparte, no se borran.` : '',
+      toPlugins ? 'Después podés agregar plugins en la pestaña Plugins.' : type === 'vanilla' ? '' : 'Después podés agregar mods en la pestaña Mods. Los que digan "Tus amigos también lo necesitan" los tienen que instalar todos.',
+    ].filter(Boolean).join(' '),
+    okLabel: `Pasar a ${typeLabel(type)}`,
+    tone: 'green',
+  });
+  if (!ok) return;
+  busy(`Pasando el server a ${typeLabel(type)}…`);
+  const result = await run(() => sharedCall(server, 'servers:changeType', server.id, type));
+  busy(null);
+  if (!result) return;
+  await reloadServers();
+  render();
+  toast(`Listo: el server ahora es ${typeLabel(type)}.`);
+  // Los avisos (dónde quedaron los mods viejos, qué se apagó) quedan a la vista.
+  if (result.notes.length) $('type-note').textContent = result.notes.join(' ');
 }
 
 async function checkVersion() {
@@ -526,7 +582,8 @@ async function loadMods() {
     setSegment($('mods-kinds'), 'kind', 'datapack');
   }
   $('kind-addon').hidden = vanilla;
-  $('mods-vanilla').hidden = !vanilla || mods.kind !== 'addon';
+  // En Vanilla se explica siempre por qué no hay Mods (y cómo cambiar el tipo).
+  $('mods-vanilla').hidden = !vanilla;
   let installed = [];
   mods.disabled = [];
   if (mods.kind === 'addon') installed = (await run(() => api.call('addons:list', server.id))) || [];
@@ -578,7 +635,10 @@ function renderMods() {
         ? 'Los plugins solo se instalan en el server: tus amigos no tienen que instalar nada.'
         : 'Los mods marcados con "Tus amigos también lo necesitan" van también en el juego de cada uno: que toquen "Preparar mi Minecraft".',
     datapack: 'Los datapacks van dentro del mundo y funcionan en cualquier server, también Vanilla. Tus amigos no instalan nada.',
-    resourcepack: 'Cada uno lo descarga solo al entrar al server. Puede haber uno solo a la vez.',
+    resourcepack:
+      server.resourcePack && server.resourcePack.required
+        ? 'Obligatorio: todos juegan con este pack, y el que diga que no al entrar no puede jugar. Destildá la opción para que cada uno elija.'
+        : 'Al entrar, el juego le pregunta a cada uno si quiere usarlo. Para cambiar de idea después: en la lista de servers, Editar → Packs de recursos del server.',
   };
   $('mods-note').textContent = notes[mods.kind];
 
@@ -1226,6 +1286,15 @@ function bindTabEvents() {
   });
   $('version-snapshots').addEventListener('change', fillVersionSelect);
   $('version-check').addEventListener('click', checkVersion);
+  $('type-change').addEventListener('click', changeType);
+  $('mods-vanilla-change').addEventListener('click', () => {
+    showTab('world');
+    fillTypeSelect();
+    const card = $('type-card');
+    card.scrollIntoView({ block: 'center', behavior: state.settings.reduceMotion ? 'auto' : 'smooth' });
+    $('type-select').value = 'fabric';
+    $('type-select').focus({ preventScroll: true });
+  });
 
   // Mods
   segmented($('mods-kinds'), 'kind', (kind) => {
@@ -1281,6 +1350,7 @@ function bindTabEvents() {
     if (!server || !server.resourcePack) return;
     await run(() => sharedCall(server, 'resourcepack:set', server.id, server.resourcePack, event.target.checked));
     await reloadServers();
+    renderMods();
   });
 
   // Rendimiento

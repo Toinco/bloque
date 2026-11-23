@@ -8,6 +8,7 @@ const { FABRIC_META, FORGE_MAVEN, NEOFORGE_MAVEN, forgeArtifact, isPaperLike } =
 const { ensureJava } = require('./java');
 const { identifyFiles, projectsInfo, TARGETS, latestVersion, primaryFile } = require('./addons');
 const { minecraftDir } = require('./world');
+const nbt = require('./nbt');
 
 const execFileAsync = promisify(execFile);
 
@@ -30,12 +31,15 @@ function nbtNamed(type, name, payload) {
   return Buffer.concat([Buffer.from([type]), nbtString(name), payload]);
 }
 
+// acceptTextures decide qué hace el juego con el pack de texturas del server:
+// sin la clave, pregunta al entrar (cada uno elige si lo usa); 1 lo acepta
+// siempre y 0 nunca. Bloque no lo fija: respeta lo que eligió cada jugador.
 function serversDat(entries) {
   const compounds = entries.map((s) =>
     Buffer.concat([
       nbtNamed(8, 'name', nbtString(s.name)),
       nbtNamed(8, 'ip', nbtString(s.ip)),
-      nbtNamed(1, 'acceptTextures', Buffer.from([1])),
+      ...(s.acceptTextures === undefined ? [] : [nbtNamed(1, 'acceptTextures', Buffer.from([s.acceptTextures ? 1 : 0]))]),
       Buffer.from([0]),
     ]),
   );
@@ -236,7 +240,25 @@ async function prepareClient({ meta, serverDir, dataDir, address, extras = {}, o
   }
   await fs.promises.writeFile(path.join(gameDir, MANIFEST), JSON.stringify({ server: mods.copy, extras: extraFiles }, null, 2));
 
-  if (address) await fs.promises.writeFile(path.join(gameDir, 'servers.dat'), serversDat([{ name: meta.name, ip: address }]));
+  if (address) {
+    const file = path.join(gameDir, 'servers.dat');
+    // Si el jugador ya eligió en el juego qué hacer con el pack de texturas
+    // (Editar server → Packs de recursos del server), se mantiene. Las
+    // versiones viejas de Bloque lo dejaban en "Activado" sin preguntar: la
+    // primera vez se vuelve a "Preguntar" y queda la marca para no pisarlo más.
+    const marker = path.join(gameDir, '.bloque-texturas-elige-cada-uno');
+    let acceptTextures;
+    if (fs.existsSync(marker)) {
+      try {
+        const old = (nbt.parse(await fs.promises.readFile(file)).servers || []).find((s) => s && s.ip === address);
+        if (old && old.acceptTextures !== undefined) acceptTextures = Number(old.acceptTextures) === 1;
+      } catch {
+        // No había lista o no se pudo leer: el juego va a preguntar.
+      }
+    }
+    await fs.promises.writeFile(file, serversDat([{ name: meta.name, ip: address, acceptTextures }]));
+    await fs.promises.writeFile(marker, '');
+  }
 
   // El perfil en el launcher oficial (y en el de la Microsoft Store, si está).
   const profileId = `bloque-${meta.id}`;

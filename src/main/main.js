@@ -569,6 +569,19 @@ function registerIpc() {
       return result;
     });
   });
+  handle('servers:changeType', async (id, type) => {
+    requireStopped(id, 'cambiar el tipo de server');
+    return mutate(id, async () => {
+      const meta = await store.get(id);
+      if ((await worldFolders(store.dir(id)).catch(() => [])).length) {
+        send('install:progress', { step: 'backup' });
+        await backups.create(id, { label: 'antes-de-cambiar-tipo' });
+      }
+      const result = await store.changeType(id, type, (progress) => send('install:progress', progress));
+      activity.log(meta, 'type', { from: meta.type, to: type }).catch(() => {});
+      return result;
+    });
+  });
   handle('servers:optimize', (id) => mutate(id, () => tools.optimize(store, id)));
 
   // Mundo

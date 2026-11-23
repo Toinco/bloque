@@ -638,17 +638,49 @@ module.exports = function featuresIpc(deps) {
       }
       return clean;
     });
+    // Pone el spawn en un punto. La primera vez se guarda dónde estaba, para
+    // poder volver atrás con "Volver al spawn anterior".
+    async function applySpawn(id, spawn) {
+      if (isRunning(id) && runner.state().status === 'running') {
+        runner.sendCommand(`setworldspawn ${spawn.x} ${spawn.y || 100} ${spawn.z}`, { echo: false });
+        // Así el mapa (que lee el mundo guardado) ya muestra el cambio.
+        runner.sendCommand('save-all', { echo: false });
+        return true;
+      }
+      const meta = await store.get(id);
+      await mutate(id, () => store.setFlags(id, { pendingWorld: { ...(meta.pendingWorld || {}), spawn } }));
+      return false;
+    }
     handle('world:setSpawn', async (id, { x, z }) => {
       const sx = Math.round(Number(x));
       const sz = Math.round(Number(z));
       const y = (await maps.surfaceY(id, sx, sz).catch(() => null)) || null;
-      if (isRunning(id) && runner.state().status === 'running') {
-        runner.sendCommand(`setworldspawn ${sx} ${y || 100} ${sz}`, { echo: false });
-        return { applied: true, y };
-      }
       const meta = await store.get(id);
-      await mutate(id, () => store.setFlags(id, { pendingWorld: { ...(meta.pendingWorld || {}), spawn: { x: sx, y: y || 80, z: sz } } }));
-      return { applied: false, y };
+      if (!meta.originalSpawn) {
+        const info = await maps.worldInfo(id, { raw: true }).catch(() => null);
+        if (info) await mutate(id, () => store.setFlags(id, { originalSpawn: info.spawn }));
+      }
+      const applied = await applySpawn(id, { x: sx, y: y || 80, z: sz });
+      return { applied, y };
+    });
+    // Deshace el cambio del spawn: vuelve a donde estaba antes del primer cambio.
+    handle('world:undoSpawn', async (id) => {
+      const meta = await store.get(id);
+      const running = isRunning(id) && runner.state().status === 'running';
+      const original = meta.originalSpawn;
+      if (!running && meta.pendingWorld && meta.pendingWorld.spawn) {
+        // Todavía no se aplicó: alcanza con olvidarlo.
+        const pending = { ...meta.pendingWorld };
+        delete pending.spawn;
+        await mutate(id, () => store.setFlags(id, { pendingWorld: Object.keys(pending).length ? pending : null }));
+        const info = await maps.worldInfo(id, { raw: true }).catch(() => null);
+        if (info && original && info.spawn.x === original.x && info.spawn.z === original.z) await mutate(id, () => store.setFlags(id, { originalSpawn: null }));
+        return { spawn: info ? info.spawn : original, applied: false, pending: false };
+      }
+      if (!original) throw new Error('El spawn no se cambió desde Bloque: no hay uno anterior al que volver.');
+      const applied = await applySpawn(id, original);
+      await mutate(id, () => store.setFlags(id, { originalSpawn: null }));
+      return { spawn: original, applied, pending: !applied };
     });
     handle('world:setBorder', async (id, border) => {
       const value = border ? { x: Math.round(Number(border.x) || 0), z: Math.round(Number(border.z) || 0), size: Math.max(16, Math.min(59999968, Math.round(Number(border.size) || 2000))) } : 'off';
@@ -658,6 +690,7 @@ module.exports = function featuresIpc(deps) {
           runner.sendCommand(`worldborder center ${value.x} ${value.z}`, { echo: false });
           runner.sendCommand(`worldborder set ${value.size}`, { echo: false });
         }
+        runner.sendCommand('save-all', { echo: false });
         return { applied: true };
       }
       const meta = await store.get(id);

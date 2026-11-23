@@ -78,7 +78,8 @@ class Maps {
   }
 
   // Spawn y borde del mundo, como están guardados ahora.
-  async worldInfo(id) {
+  // raw: lo que dice el mundo guardado, sin los cambios pendientes.
+  async worldInfo(id, { raw = false } = {}) {
     const level = await this.levelDat(id);
     const spawn = level ? spawnOf(level) : { x: 0, z: 0 };
     let spawnY = null;
@@ -98,11 +99,19 @@ class Maps {
       }
     }
     const meta = await this.store.get(id);
+    // Lo que se cambió con el server apagado todavía no está en el mundo: se
+    // muestra lo pendiente, que es lo que va a quedar al prender.
+    const pending = (!raw && meta.pendingWorld) || {};
+    let shownSpawn = { x: Math.round(spawn.x), y: spawnY, z: Math.round(spawn.z) };
+    if (pending.spawn) shownSpawn = { x: pending.spawn.x, y: pending.spawn.y, z: pending.spawn.z };
+    if (pending.border === 'off') border = null;
+    else if (pending.border) border = pending.border;
     return {
-      spawn: { x: Math.round(spawn.x), y: spawnY, z: Math.round(spawn.z) },
+      spawn: shownSpawn,
       border: border && border.size < 59000000 ? border : null,
       zones: meta.zones || [],
       pendingWorld: meta.pendingWorld || null,
+      canUndoSpawn: Boolean(meta.originalSpawn || (meta.pendingWorld && meta.pendingWorld.spawn)),
       regions: await this.regions(id, 'overworld'),
     };
   }

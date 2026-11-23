@@ -4,7 +4,7 @@ const crypto = require('crypto');
 const { execFile } = require('child_process');
 const { promisify } = require('util');
 const { downloadFile } = require('./download');
-const { resolveServerJar, SERVER_TYPES } = require('./versions');
+const { resolveServerJar, SERVER_TYPES, listVersions, PAPER_FAMILY } = require('./versions');
 const { ensureJava } = require('./java');
 const {
   installProject,
@@ -316,6 +316,90 @@ class ServerStore {
     });
     await writeJson(path.join(dir, META_FILE), meta);
     return { meta, disabled };
+  }
+
+  // Pasa el server a otro tipo (por ejemplo, de Vanilla a Fabric o Paper) con
+  // la misma versión de Minecraft y el mismo mundo. Los mods o plugins del tipo
+  // anterior no sirven en el nuevo: se guardan aparte, no se borran.
+  async changeType(id, type, onProgress = () => {}) {
+    const meta = await this.get(id);
+    const dir = this.dir(id);
+    if (!SERVER_TYPES[type] || SERVER_TYPES[type].proxy) throw new Error('Elegí un tipo de server.');
+    if (SERVER_TYPES[meta.type].proxy) throw new Error('La red de servers no se puede cambiar de tipo.');
+    if (meta.type === type) throw new Error('El server ya es de ese tipo.');
+    if (meta.modpack) throw new Error('Este server es un modpack: sus mods necesitan su tipo de server. Creá uno nuevo para cambiarlo.');
+    const label = SERVER_TYPES[type].label;
+
+    onProgress({ step: 'resolve' });
+    const available = await listVersions(type);
+    if (!available.some((v) => v.id === meta.mcVersion)) {
+      throw new Error(`${label} todavía no tiene la versión ${meta.mcVersion}. Cambiá primero la versión de Minecraft a una que ${label} tenga.`);
+    }
+    const jar = await resolveServerJar(type, meta.mcVersion);
+    const dest = path.join(dir, jar.installer ? INSTALLER_FILE : `${JAR_FILE}.nuevo`);
+    await downloadFile(jar.url, dest, {
+      sha1: jar.sha1,
+      sha256: jar.sha256,
+      md5: jar.md5,
+      onProgress: (received, total) => onProgress({ step: 'jar', received, total }),
+    });
+    const java = await ensureJava(this.dataDir, jar.javaMajor, (received, total) => onProgress({ step: 'java', received, total }));
+    let launch = null;
+    if (jar.installer) {
+      onProgress({ step: 'install' });
+      launch = await runInstaller(java, dir, jar.installer.args, jar.loaderVersion);
+    } else {
+      await fs.promises.rename(dest, path.join(dir, JAR_FILE));
+    }
+
+    // Mods o plugins del tipo anterior: a una carpeta aparte.
+    const notes = [];
+    const oldTarget = TARGETS[meta.type];
+    for (const folder of oldTarget ? [oldTarget.dir, `${oldTarget.dir}-desactivados`] : []) {
+      const from = path.join(dir, folder);
+      const names = await fs.promises.readdir(from).catch(() => null);
+      if (!names) continue;
+      if (!names.some((n) => n.toLowerCase().endsWith('.jar'))) continue;
+      let to = path.join(dir, `${folder}-de-${meta.type}`);
+      if (fs.existsSync(to)) to = `${to}-${Date.now()}`;
+      await fs.promises.rename(from, to);
+      notes.push(`Los ${oldTarget.dir === 'plugins' ? 'plugins' : 'mods'} de antes quedaron guardados en la carpeta "${path.basename(to)}".`);
+    }
+    if (SERVER_TYPES[type].mods) await fs.promises.mkdir(path.join(dir, 'mods'), { recursive: true });
+
+    // Paper (antes de la 26.1) guarda el Nether y el End en carpetas propias
+    // (world_nether/DIM-1, world_the_end/DIM1). Vanilla y los de mods los
+    // buscan adentro del mundo: se devuelven ahí para no perderlos. (Al revés,
+    // Paper los acomoda solo la primera vez que prende.)
+    if (PAPER_FAMILY.has(meta.type) && !PAPER_FAMILY.has(type)) {
+      const world = await this.worldName(id);
+      for (const [suffix, dim] of [['_nether', 'DIM-1'], ['_the_end', 'DIM1']]) {
+        const from = path.join(dir, `${world}${suffix}`, dim);
+        const to = path.join(dir, world, dim);
+        if (fs.existsSync(from) && !fs.existsSync(to)) await fs.promises.rename(from, to);
+      }
+    }
+
+    if (meta.bedrock) notes.push('El acceso desde Bedrock se apagó: volvé a activarlo en Ajustes si lo querés.');
+    if (meta.bluemap) notes.push('El mapa web (BlueMap) se apagó: volvé a activarlo si lo querés.');
+    Object.assign(meta, {
+      type,
+      releaseTime: jar.releaseTime || meta.releaseTime || null,
+      javaMajor: jar.javaMajor,
+      loaderVersion: jar.loaderVersion || null,
+      launch,
+      addons: {},
+      bedrock: false,
+      bluemap: false,
+      modProfiles: {},
+      activeModProfile: null,
+      // Cada tipo rinde distinto: la prueba de Java vuelve a empezar.
+      javaTune: null,
+      javaOverride: null,
+      healthApplied: null,
+    });
+    await writeJson(path.join(dir, META_FILE), meta);
+    return { meta, notes };
   }
 
   async properties(id) {
