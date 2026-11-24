@@ -101,6 +101,15 @@ async function installLoader(meta, mcDir, dataDir, onProgress) {
   await downloadFile(url, installer);
   const java = await ensureJava(dataDir, Math.max(17, meta.javaMajor || 17));
   const before = new Set(await listVersionIds(mcDir));
+  // El instalador agrega su propio perfil ("forge" o "NeoForge") que abre el
+  // juego sin los mods del server: es fácil elegirlo por error y no poder
+  // entrar. Se anotan los perfiles de antes para sacar solo el que agrega él.
+  const profileFiles = [path.join(mcDir, 'launcher_profiles.json'), path.join(mcDir, 'launcher_profiles_microsoft_store.json')];
+  const profilesBefore = new Map();
+  for (const file of profileFiles) {
+    const data = await readJson(file);
+    if (data && data.profiles) profilesBefore.set(file, new Set(Object.keys(data.profiles)));
+  }
   const flag = meta.type === 'forge' ? '--installClient' : '--install-client';
   try {
     await execFileAsync(java, ['-jar', installer, flag, mcDir], { cwd: path.dirname(installer), maxBuffer: 64 * 1024 * 1024, timeout: 15 * 60 * 1000 });
@@ -114,6 +123,20 @@ async function installLoader(meta, mcDir, dataDir, onProgress) {
   const after = await listVersionIds(mcDir);
   const created = after.find((v) => !before.has(v)) || after.find((v) => v.includes(loader));
   if (!created) throw new Error('El instalador terminó, pero no encontré la versión nueva en el launcher.');
+  for (const file of profileFiles) {
+    const data = await readJson(file);
+    if (!data || !data.profiles) continue;
+    const old = profilesBefore.get(file) || new Set();
+    let removed = false;
+    for (const [key, profile] of Object.entries(data.profiles)) {
+      if (old.has(key) || !profile || profile.gameDir) continue;
+      if (profile.lastVersionId === created) {
+        delete data.profiles[key];
+        removed = true;
+      }
+    }
+    if (removed) await fs.promises.writeFile(file, JSON.stringify(data, null, 2));
+  }
   return created;
 }
 
