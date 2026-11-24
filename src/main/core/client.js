@@ -290,6 +290,15 @@ async function prepareClient({ meta, serverDir, dataDir, address, extras = {}, o
     if (!fs.existsSync(file)) continue;
     const data = (await readJson(file)) || { profiles: {}, version: 3 };
     data.profiles = data.profiles || {};
+    // El perfil que deja el instalador de Forge/NeoForge abre el juego sin los
+    // mods del server, y como el launcher ordena por "último usado" termina
+    // primero: al tocar Jugar se entra con ese y el server lo rechaza. Se saca
+    // si apunta a esta misma versión y no tiene carpeta propia.
+    for (const [key, profile] of Object.entries(data.profiles)) {
+      if (key === profileId || !profile || profile.gameDir) continue;
+      const installerKey = /^(forge|neoforge)$/i.test(key) || /^(forge|neoforge)$/i.test(String(profile.name || ''));
+      if (installerKey && profile.lastVersionId === versionId) delete data.profiles[key];
+    }
     data.profiles[profileId] = {
       ...(data.profiles[profileId] || {}),
       name: `${meta.name} (Bloque)`,

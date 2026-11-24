@@ -1,7 +1,7 @@
 {
   "name": "bloque-server",
   "productName": "Bloque",
-  "version": "0.4.9",
+  "version": "0.4.10",
   "description": "Crea y hostea servers de Minecraft para jugar con amigos",
   "main": "src/main/main.js",
   "private": true,
