@@ -120,7 +120,11 @@ class Players {
   // Los admins (op) pueden usar todos los comandos del server.
   async setAdmin(id, rawName, on) {
     const name = checkName(rawName);
-    if (this.running(id)) {
+    // En no premium, "op" con el jugador desconectado anota la cuenta premium
+    // (ver add): se escribe la lista y vale desde el próximo arranque.
+    const meta = await this.store.get(id);
+    const online = this.runner.state().players.some((p) => p.toLowerCase() === name.toLowerCase());
+    if (this.running(id) && (meta.onlineMode || online || !on)) {
       this.runner.sendCommand(`${on ? 'op' : 'deop'} ${name}`);
       return this.afterCommand(id);
     }
@@ -144,6 +148,7 @@ class Players {
     if (role === 'jugador') delete roles[name.toLowerCase()];
     else roles[name.toLowerCase()] = role;
     await this.store.setFlags(id, { roles });
+    if (this.running(id) && role === 'admin') return this.setAdmin(id, name, true);
     if (this.running(id)) {
       const defaultMode = (await this.defaultGamemode(id)) || 'survival';
       for (const command of roleCommands(name, role, defaultMode)) this.runner.sendCommand(command);
@@ -182,15 +187,75 @@ class Players {
       return this.afterCommand(id);
     }
     const entry = await this.identity(id, name);
-    if (this.running(id)) {
+    const meta = await this.store.get(id);
+    // En un server premium, el comando del juego busca la cuenta en Mojang y
+    // está bien. En uno no premium NO: el juego igual guarda el número de la
+    // cuenta premium y después no deja entrar al jugador. Ahí Bloque escribe
+    // la lista con el número que corresponde y le pide al server que la relea.
+    if (this.running(id) && meta.onlineMode) {
       this.runner.sendCommand(`whitelist add ${entry.name}`);
       return this.afterCommand(id);
     }
     const file = path.join(this.store.dir(id), 'whitelist.json');
-    const list = await readList(file);
-    if (!list.some((p) => p.name.toLowerCase() === entry.name.toLowerCase())) list.push(entry);
+    const list = (await readList(file)).filter((p) => p.name.toLowerCase() !== entry.name.toLowerCase());
+    list.push(entry);
     await fs.promises.writeFile(file, JSON.stringify(list, null, 2));
+    if (this.running(id)) {
+      this.runner.sendCommand('whitelist reload', { echo: false });
+      return this.afterCommand(id);
+    }
     return this.get(id);
+  }
+
+  // Arregla la lista de jugadores y la de admins para el modo del server:
+  // en no premium cada jugador se reconoce por un número sacado de su nombre,
+  // y en premium por el de su cuenta de Mojang. Si se agregó a alguien con el
+  // modo equivocado (o se cambió el modo después), no lo dejaba entrar.
+  async fixUuids(id) {
+    const meta = await this.store.get(id);
+    const dir = this.store.dir(id);
+    // El nombre exacto (mayúsculas incluidas) con el que cada uno entró alguna
+    // vez sin cuenta premium. Los que vinieron de Mojang no sirven: el jugador
+    // puede escribir su nombre distinto al entrar.
+    const seen = new Map(
+      (await readList(path.join(dir, 'usercache.json')))
+        .filter((p) => p && p.name && p.uuid === offlineUuid(p.name))
+        .map((p) => [p.name.toLowerCase(), p.name]),
+    );
+    let changed = false;
+    for (const listName of ['whitelist.json', 'ops.json']) {
+      const file = path.join(dir, listName);
+      const list = await readList(file);
+      let dirty = false;
+      const byName = new Map();
+      for (const p of list) {
+        if (!p || !p.name) continue;
+        if (!meta.onlineMode) {
+          const exact = seen.get(p.name.toLowerCase()) || p.name;
+          const want = offlineUuid(exact);
+          if (p.uuid !== want || p.name !== exact) {
+            p.uuid = want;
+            p.name = exact;
+            dirty = true;
+          }
+        } else if (p.uuid === offlineUuid(p.name)) {
+          const profile = await premiumProfile(p.name).catch(() => null);
+          if (profile) {
+            p.uuid = profile.uuid;
+            p.name = profile.name;
+            dirty = true;
+          }
+        }
+        // Un mismo jugador anotado dos veces (con los dos números): queda uno.
+        if (byName.has(p.name.toLowerCase())) dirty = true;
+        else byName.set(p.name.toLowerCase(), p);
+      }
+      if (dirty) {
+        await fs.promises.writeFile(file, JSON.stringify([...byName.values()], null, 2));
+        changed = true;
+      }
+    }
+    return changed;
   }
 
   async remove(id, rawName) {

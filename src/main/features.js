@@ -129,6 +129,8 @@ function createFeatures(ctx) {
       meta.writeDatapackOnReady = true;
     }
     await moderation.syncPlugin(dir, meta, ctx.binDir).catch(() => {});
+    // Lista de jugadores y admins con el número correcto para el modo del server.
+    await ctx.players.fixUuids(meta.id).catch(() => {});
     if (meta.preload !== false) {
       const w = await warmup.warm(dir, await store.worldName(meta.id)).catch(() => null);
       if (w && w.bytes) notes.push(`Precargué ${Math.round(w.bytes / 1024 / 1024)} MB del mundo (cerca del spawn${w.players ? ` y de ${w.players} jugador${w.players === 1 ? '' : 'es'}` : ''}).`);
