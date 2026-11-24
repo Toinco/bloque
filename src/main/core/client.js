@@ -202,7 +202,26 @@ async function downloadModrinth(project, loaders, mcVersion, dest) {
 
 const MANIFEST = '.bloque-mods.json';
 
+// ¿Está abierto el launcher oficial? Mientras está abierto guarda su propia
+// copia de los perfiles y, al tocar Jugar, pisa lo que escribió Bloque (y
+// arranca el perfil equivocado).
+async function launcherRunning() {
+  try {
+    if (process.platform === 'win32') {
+      const { stdout } = await execFileAsync('tasklist', ['/FO', 'CSV', '/NH'], { windowsHide: true, maxBuffer: 8 * 1024 * 1024 });
+      return /"(MinecraftLauncher|Minecraft)\.exe"/i.test(stdout);
+    }
+    const { stdout } = await execFileAsync('ps', ['-axo', 'comm'], { maxBuffer: 8 * 1024 * 1024 });
+    return /Minecraft\.app\/Contents\/MacOS\/launcher|minecraft\/launcher\/launcher\.bundle|minecraft-launcher/i.test(stdout);
+  } catch {
+    return false;
+  }
+}
+
 async function prepareClient({ meta, serverDir, dataDir, address, extras = {}, onProgress = () => {} }) {
+  if (await launcherRunning()) {
+    throw new Error('Cerrá el launcher de Minecraft (y el juego, si está abierto) y tocá de nuevo "Preparar mi Minecraft". Con el launcher abierto, sus perfiles pisan los cambios de Bloque y el juego arranca sin los mods del server.');
+  }
   const mcDir = minecraftDir();
   onProgress({ step: 'client-profile' });
   await fs.promises.mkdir(mcDir, { recursive: true });
@@ -368,4 +387,4 @@ async function syncFromShared(sharedFolder, meta, knownHash) {
   return { changed: true, hash: info.hash, count: info.mods.length };
 }
 
-module.exports = { prepareClient, serversDat, extrasSupported, publishClientMods, syncFromShared, gameDirFor, SHADERS };
+module.exports = { launcherRunning, prepareClient, serversDat, extrasSupported, publishClientMods, syncFromShared, gameDirFor, SHADERS };
