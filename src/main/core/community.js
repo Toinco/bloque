@@ -115,7 +115,14 @@ class Community {
 
   async computers(meta) {
     const me = await this.machine();
-    const list = (await this.readAll(meta, 'compu-')).map(({ data }) => ({
+    // Las copias en conflicto que arma la nube ("… (1).json") son de la misma compu.
+    const newest = new Map();
+    for (const { data } of await this.readAll(meta, 'compu-')) {
+      if (typeof data.id !== 'string') continue;
+      const same = newest.get(data.id);
+      if (!same || Date.parse(data.at) > Date.parse(same.at)) newest.set(data.id, data);
+    }
+    const list = [...newest.values()].map((data) => ({
       ...data,
       me: data.id === me.id,
       online: Date.now() - Date.parse(data.at) < PRESENCE_STALE_MS,
@@ -283,14 +290,21 @@ class Community {
         const stat = await fs.promises.stat(file).catch(() => null);
         // Recién sacada: puede no haber terminado de escribirse.
         if (!stat || !stat.size || Date.now() - stat.mtimeMs < 800) continue;
-        this.photoSeen.add(seenKey);
-        if (stat.mtimeMs < from) continue;
+        if (stat.mtimeMs < from) {
+          this.photoSeen.add(seenKey);
+          continue;
+        }
         const dest = path.join(target, `${me.id.slice(0, 8)}-${name}`);
         // Una captura que se hizo privada no vuelve a la galería del grupo.
-        if (fs.existsSync(dest) || fs.existsSync(path.join(this.privateDir(meta), path.basename(dest)))) continue;
+        if (fs.existsSync(dest) || fs.existsSync(path.join(this.privateDir(meta), path.basename(dest)))) {
+          this.photoSeen.add(seenKey);
+          continue;
+        }
         await fs.promises.mkdir(target, { recursive: true });
         await fs.promises.copyFile(file, dest);
         await fs.promises.utimes(dest, stat.atime, stat.mtime).catch(() => {});
+        // Recién copiada cuenta como vista: si falló, se prueba en la próxima vuelta.
+        this.photoSeen.add(seenKey);
         added.push(dest);
       }
     }

@@ -46,7 +46,7 @@ function packet(id, ...parts) {
 // Lee un paquete completo del principio del buffer: { id, data, rest } o null.
 function takePacket(buf) {
   const len = readVarInt(buf, 0);
-  if (!len || buf.length < len.pos + len.value) return null;
+  if (!len || len.value < 0 || buf.length < len.pos + len.value) return null;
   const body = buf.subarray(len.pos, len.pos + len.value);
   const id = readVarInt(body, 0);
   if (!id) return null;
@@ -60,6 +60,7 @@ class Sleeper extends EventEmitter {
     this.port = port;
     this.getStatus = getStatus;
     this.server = null;
+    this.sockets = new Set();
   }
 
   get listening() {
@@ -85,10 +86,22 @@ class Sleeper extends EventEmitter {
     if (!this.server) return Promise.resolve();
     const server = this.server;
     this.server = null;
-    return new Promise((resolve) => server.close(() => resolve()));
+    // Un momento para que llegue el mensaje de despedida; después se corta, así una
+    // conexión colgada no impide prender el server.
+    const force = setTimeout(() => {
+      for (const s of this.sockets) s.destroy();
+    }, 1500);
+    return new Promise((resolve) =>
+      server.close(() => {
+        clearTimeout(force);
+        resolve();
+      }),
+    );
   }
 
   handle(socket) {
+    this.sockets.add(socket);
+    socket.on('close', () => this.sockets.delete(socket));
     let buf = Buffer.alloc(0);
     let state = 0;
     let protocol = 0;
@@ -96,6 +109,7 @@ class Sleeper extends EventEmitter {
     socket.on('error', () => {});
     socket.on('data', (chunk) => {
       buf = Buffer.concat([buf, chunk]);
+      if (buf.length > 65536) return socket.destroy();
       // Ping de las versiones viejas (antes de la 1.7).
       if (state === 0 && buf[0] === 0xfe) {
         const status = this.getStatus();

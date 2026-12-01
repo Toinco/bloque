@@ -64,6 +64,8 @@ class WebPanel {
   newPin() {
     this.pin = String(crypto.randomInt(0, 1000000)).padStart(6, '0');
     this.tokens.clear();
+    // El que se equivocó muchas veces puede probar con el código nuevo.
+    this.fails.clear();
     return this.pin;
   }
 
@@ -130,6 +132,7 @@ class WebPanel {
         this.fails.set(ip, tries + 1);
         return this.json(res, 401, { error: 'Ese código no es.' });
       }
+      this.fails.delete(ip);
       const token = crypto.randomBytes(24).toString('hex');
       this.tokens.add(token);
       return this.json(res, 200, { token });

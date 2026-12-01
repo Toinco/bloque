@@ -77,7 +77,10 @@ const ZGC_FLAGS = ['-XX:+IgnoreUnrecognizedVMOptions', '-XX:+UseZGC', '-XX:+ZGen
 // Qué Java y qué recolector usa el server: el que eligió la prueba automática
 // (javaOverride), el que se está probando ahora (trial) o el normal.
 function javaChoice(meta, trial) {
-  const pick = trial || meta.javaOverride || null;
+  let pick = trial || meta.javaOverride || null;
+  // Un amigo pudo haber cambiado la versión del juego: con un Java más viejo que
+  // el que pide, el server no arranca.
+  if (pick && pick.major && pick.major < (meta.javaMajor === 16 ? 17 : meta.javaMajor)) pick = null;
   const major = pick && pick.major ? pick.major : meta.javaMajor;
   const gc = pick && pick.gc ? pick.gc : 'g1';
   return { major, gc };
@@ -295,8 +298,10 @@ class ServerRunner extends EventEmitter {
       return;
     }
     // Velocity (la red de servers) avisa distinto cuando alguien entra o sale.
-    const joined = /\]:? ([^\s<>[\]]+) joined the game$/.exec(text) || /\[connected player\] ([^\s(]+) \([^)]*\) has connected/.exec(text);
-    const left = /\]:? ([^\s<>[\]]+) left the game$/.exec(text) || /\[connected player\] ([^\s(]+) \([^)]*\) has disconnected/.exec(text);
+    // Desde el principio de la línea: escribir "]: Fulano joined the game" en el
+    // chat no puede hacer aparecer a nadie.
+    const joined = /^(?:\[[^\]]*\] ?)+:? ([^\s<>[\]]+) joined the game$/.exec(text) || /\[connected player\] ([^\s(]+) \([^)]*\) has connected/.exec(text);
+    const left = /^(?:\[[^\]]*\] ?)+:? ([^\s<>[\]]+) left the game$/.exec(text) || /\[connected player\] ([^\s(]+) \([^)]*\) has disconnected/.exec(text);
     if (joined) this.players.add(joined[1]);
     else if (left) this.players.delete(left[1]);
     if (joined || left) {

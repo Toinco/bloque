@@ -103,7 +103,7 @@ function renderPeople() {
   }
 
   // Bedrock (Geyser + Floodgate)
-  const bedrockOk = ['paper', 'fabric', 'neoforge'].includes(server.type);
+  const bedrockOk = ['paper', 'purpur', 'folia', 'fabric', 'neoforge'].includes(server.type);
   $('bedrock-install').hidden = !bedrockOk || Boolean(server.bedrock);
   $('bedrock-install').disabled = peopleBusy || elsewhere;
   $('bedrock-text-info').textContent = !bedrockOk

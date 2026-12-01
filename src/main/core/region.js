@@ -463,10 +463,13 @@ async function rewriteWithout(file, removeIndexes) {
       }
       continue;
     }
-    const data = buf.subarray(loc.offset * SECTOR, (loc.offset + loc.count) * SECTOR);
+    // El último del archivo puede venir sin relleno: sin completarlo, los que
+    // siguen quedarían corridos y se perderían.
+    const data = Buffer.alloc(loc.count * SECTOR);
+    buf.copy(data, 0, loc.offset * SECTOR, (loc.offset + loc.count) * SECTOR);
     header.writeUInt32BE(((next << 8) | loc.count) >>> 0, loc.index * 4);
     header.writeUInt32BE(loc.timestamp, SECTOR + loc.index * 4);
-    parts.push(Buffer.from(data));
+    parts.push(data);
     next += loc.count;
     kept++;
   }

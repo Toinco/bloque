@@ -159,6 +159,7 @@ class P2P extends EventEmitter {
       this.data.port = 22100 + crypto.randomInt(800);
       await this.save();
     }
+    this.me = null;
     const home = path.join(this.root, 'config');
     await fs.promises.mkdir(home, { recursive: true });
     const tail = [];
@@ -191,7 +192,25 @@ class P2P extends EventEmitter {
       applog.log('directo', `Se cerró (${dead}): ${tail.slice(-2).join(' ')}`);
       setTimeout(() => !this.stopping && this.start().catch(() => {}), 10000);
     });
+    try {
+      await this.handshake(() => dead);
+    } catch (err) {
+      // Si quedara abierto a medias, el próximo intento pelearía con este.
+      if (this.proc === proc) this.proc = null;
+      proc.kill('SIGKILL');
+      throw err;
+    }
+    this.ready = true;
+    for (const id of Object.keys(this.data.groups)) await this.ensureFolder(id);
+    await this.setName();
+    if (!this.timer) this.timer = setInterval(() => this.tick().catch(() => {}), TICK_MS);
+    applog.log('directo', 'Conectado.');
+  }
+
+  // Espera a que conteste y lo configura.
+  async handshake(isDead) {
     for (let i = 0; i < 120; i++) {
+      const dead = isDead();
       if (dead) throw new Error(`No arrancó el modo directo (${dead}). Si tenés antivirus, permití "syncthing".`);
       try {
         this.me = (await this.api('GET', '/rest/system/status')).myID;
@@ -209,11 +228,6 @@ class P2P extends EventEmitter {
       listenAddresses: [`tcp://0.0.0.0:${this.data.port}`, `quic://0.0.0.0:${this.data.port}`, 'dynamic+https://relays.syncthing.net/endpoint'],
       ...this.extraOptions,
     });
-    this.ready = true;
-    for (const id of Object.keys(this.data.groups)) await this.ensureFolder(id);
-    await this.setName();
-    if (!this.timer) this.timer = setInterval(() => this.tick().catch(() => {}), TICK_MS);
-    applog.log('directo', 'Conectado.');
   }
 
   async killOrphan() {

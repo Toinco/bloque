@@ -726,12 +726,17 @@ async function selectServer(id) {
   if (server) {
     const mine = state.runner.serverId === id;
     const snapshot = mine ? await run(() => api.call('server:state')) : null;
+    // Mientras cargaba se eligió otro: lo de este ya no va en pantalla.
+    if (state.selectedId !== id) return;
     resetConsole(snapshot ? snapshot.lines : []);
-    state.chat = (await run(() => api.call('chat:list', id))) || [];
+    const chat = (await run(() => api.call('chat:list', id))) || [];
+    if (state.selectedId !== id) return;
+    state.chat = chat;
     state.chatUnread = 0;
     $('chat-unread').hidden = true;
     if (mine) {
       const monitor = await run(() => api.call('monitor:snapshot'));
+      if (state.selectedId !== id) return;
       state.samples = monitor && monitor.serverId === id ? monitor.history : [];
     } else {
       state.samples = [];
@@ -1188,7 +1193,7 @@ function bindAppEvents() {
     if (state.runner.serverId !== state.selectedId) return;
     state.samples.push(sample);
     if (state.samples.length > 120) state.samples.shift();
-    renderStats(selected(), { running: isRunningNow(selected()), elsewhere: false });
+    if (selected()) renderStats(selected(), { running: isRunningNow(selected()), elsewhere: false });
     if (currentTab() === 'perf') renderPerf();
   });
   api.on('pregen:state', (pregen) => {
@@ -1215,6 +1220,7 @@ function bindAppEvents() {
   });
   api.on('shared:changed', async (event) => {
     if (event.status === 'downloading') busy('Trayendo la última versión del mundo…', event);
+    if (event.status === 'saving') busy('Terminando de guardar el mundo…');
     if (event.status === 'ready') busy(null);
     if (event.status === 'uploading' && !event.total) toast('Subiendo a la carpeta compartida lo que cambió del mundo…');
     if (event.status === 'uploaded') toast('Mundo guardado en la carpeta compartida.');

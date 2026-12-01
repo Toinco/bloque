@@ -154,7 +154,8 @@ async function listVersions(type) {
 // Java que pide Mojang para esa versión del juego y su fecha de salida. Las
 // versiones viejas no declaran Java y corren con Java 8.
 async function mojangInfo(mcVersion) {
-  const meta = await mojangVersion(mcVersion).catch(() => null);
+  // Si Mojang no contesta se avisa: adivinar Java 8 deja un server que no arranca.
+  const meta = await mojangVersion(mcVersion);
   return {
     javaMajor: (meta && meta.javaVersion && meta.javaVersion.majorVersion) || 8,
     releaseTime: (meta && meta.releaseTime) || null,

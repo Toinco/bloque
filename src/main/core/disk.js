@@ -2,9 +2,22 @@ const fs = require('fs');
 const path = require('path');
 const { dirSize } = require('./world');
 const { freeDiskMb } = require('./diagnose');
+const { candidates } = require('./javatune');
 
 // Pantalla de espacio en disco: cuánto ocupa cada server, sus backups y lo que
 // la app guarda aparte (Java, túnel, cachés), con limpieza en un clic.
+
+// Versiones de Java que usa algún server: la que pide y, si la prueba automática
+// eligió (o está midiendo) otra, también esa.
+function usedJavas(servers) {
+  const used = new Set();
+  for (const s of servers) {
+    used.add(s.javaMajor === 16 ? 17 : s.javaMajor);
+    if (s.javaOverride && s.javaOverride.major) used.add(s.javaOverride.major);
+    if (s.javaTune && s.javaTune.on) for (const c of candidates(s)) used.add(c.major);
+  }
+  return used;
+}
 
 async function exists(dir) {
   try {
@@ -31,7 +44,7 @@ async function usage(store, backups) {
     });
   }
   const javaDir = path.join(store.dataDir, 'java');
-  const needed = new Set(servers.map((s) => (s.javaMajor === 16 ? 17 : s.javaMajor)));
+  const needed = usedJavas(servers);
   const javas = [];
   try {
     for (const name of await fs.promises.readdir(javaDir)) {
@@ -72,13 +85,14 @@ async function clean(store, backups, what) {
       for (const sub of ['logs', 'crash-reports']) {
         const dir = path.join(store.dir(meta.id), sub);
         freed += await dirSize(dir);
-        await fs.promises.rm(dir, { recursive: true, force: true });
+        // En Windows, el registro del server prendido no se puede borrar.
+        await fs.promises.rm(dir, { recursive: true, force: true }).catch(() => {});
       }
     }
   }
   if (what.unusedJava) {
     const servers = await store.list();
-    const needed = new Set(servers.map((s) => (s.javaMajor === 16 ? 17 : s.javaMajor)));
+    const needed = usedJavas(servers);
     const javaDir = path.join(store.dataDir, 'java');
     try {
       for (const name of await fs.promises.readdir(javaDir)) {

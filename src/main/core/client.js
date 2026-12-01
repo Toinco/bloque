@@ -21,7 +21,7 @@ const execFileAsync = promisify(execFile);
 // ---------- NBT mínimo, para servers.dat ----------
 
 function nbtString(text) {
-  const bytes = Buffer.from(String(text), 'utf8');
+  const bytes = nbt.writeJavaText(String(text));
   const len = Buffer.alloc(2);
   len.writeUInt16BE(bytes.length);
   return Buffer.concat([len, bytes]);
@@ -153,9 +153,16 @@ async function clientMods(serverDir, meta) {
   }
   const hashes = {};
   for (const file of files) hashes[await sha1(path.join(serverDir, t.dir, file))] = file;
-  const versions = await identifyFiles(Object.keys(hashes)).catch(() => ({}));
-  const projectIds = [...new Set(Object.values(versions).map((v) => v.project_id))];
-  const projects = await projectsInfo(projectIds).catch(() => []);
+  // Sin Modrinth no se sabe cuáles van en el juego: mejor avisar que tratarlos a
+  // todos como desconocidos y borrarles los mods a los amigos.
+  let versions;
+  let projects;
+  try {
+    versions = await identifyFiles(Object.keys(hashes));
+    projects = await projectsInfo([...new Set(Object.values(versions).map((v) => v.project_id))]);
+  } catch {
+    throw new Error('No pude consultar Modrinth para saber qué mods van en el juego. Revisá tu conexión y probá de nuevo.');
+  }
   const sideOf = Object.fromEntries(projects.map((p) => [p.id, p.client_side]));
   const copy = [];
   const unknown = [];
@@ -432,7 +439,14 @@ async function prepareClient({ meta, serverDir, dataDir, address, extras = {}, o
         // No había lista o no se pudo leer: el juego va a preguntar.
       }
     }
-    await fs.promises.writeFile(file, serversDat([{ name: meta.name, ip: address, acceptTextures }]));
+    // Los otros servers que haya agregado el jugador en ese perfil se quedan.
+    let others = [];
+    try {
+      others = (nbt.parse(await fs.promises.readFile(file)).servers || []).filter((s) => s && s.ip && s.ip !== address && s.name !== meta.name).map((s) => ({ name: s.name || 'Minecraft Server', ip: s.ip, acceptTextures: s.acceptTextures === undefined ? undefined : Number(s.acceptTextures) === 1 }));
+    } catch {
+      // Todavía no hay lista.
+    }
+    await fs.promises.writeFile(file, serversDat([{ name: meta.name, ip: address, acceptTextures }, ...others]));
     await fs.promises.writeFile(marker, '');
   }
 
@@ -441,7 +455,9 @@ async function prepareClient({ meta, serverDir, dataDir, address, extras = {}, o
   const now = new Date().toISOString();
   for (const file of [profilesFile, path.join(mcDir, 'launcher_profiles_microsoft_store.json')]) {
     if (!fs.existsSync(file)) continue;
-    const data = (await readJson(file)) || { profiles: {}, version: 3 };
+    const data = await readJson(file);
+    // Si no se entiende, no se pisa: ahí están todos los perfiles de la persona.
+    if (!data) throw new Error('No pude leer los perfiles del launcher de Minecraft. Abrilo una vez, cerralo y probá de nuevo.');
     data.profiles = data.profiles || {};
     // El perfil que deja el instalador de Forge/NeoForge abre el juego sin los
     // mods del server, y como el launcher ordena por "último usado" termina
@@ -489,9 +505,10 @@ async function publishClientMods(sharedFolder, serverDir, meta) {
   const current = await readJson(path.join(target, 'mods.json'));
   if (current && current.hash === hash) return false;
   await fs.promises.mkdir(path.join(target, 'mods'), { recursive: true });
-  for (const { file } of list) {
+  for (const { file, sha1: want } of list) {
     const dest = path.join(target, 'mods', file);
-    if (!fs.existsSync(dest)) await fs.promises.copyFile(path.join(serverDir, t.dir, file), dest);
+    // Puede ser otro archivo con el mismo nombre (un mod actualizado).
+    if (!fs.existsSync(dest) || (await sha1(dest)) !== want) await fs.promises.copyFile(path.join(serverDir, t.dir, file), dest);
   }
   for (const name of await fs.promises.readdir(path.join(target, 'mods'))) {
     if (!list.some((m) => m.file === name)) await fs.promises.rm(path.join(target, 'mods', name), { force: true });
@@ -509,13 +526,15 @@ async function syncFromShared(sharedFolder, meta, knownHash) {
   if (info.mcVersion !== meta.mcVersion || info.loaderVersion !== meta.loaderVersion) return { changed: false, needsFullPrepare: true, hash: knownHash };
   const modsDir = path.join(gameDir, 'mods');
   const previous = (await readJson(path.join(gameDir, MANIFEST))) || { server: [], extras: [] };
+  // La lista la escribe otra compu: solo valen nombres de archivo sueltos.
+  if (!Array.isArray(info.mods) || info.mods.some((m) => !/^[^/\\]+\.jar$/i.test((m && m.file) || ''))) return { changed: false, hash: knownHash };
   for (const m of info.mods) {
     const src = path.join(sharedFolder, 'cliente', 'mods', m.file);
     // El programa de la nube puede no haber terminado de bajarlo.
     if (!fs.existsSync(src) || (await sha1(src)) !== m.sha1) return { changed: false, pending: true, hash: knownHash };
   }
   await fs.promises.mkdir(modsDir, { recursive: true });
-  for (const old of previous.server || []) if (!info.mods.some((m) => m.file === old)) await fs.promises.rm(path.join(modsDir, old), { force: true });
+  for (const old of previous.server || []) if (!info.mods.some((m) => m.file === old)) await fs.promises.rm(path.join(modsDir, path.basename(old)), { force: true });
   for (const m of info.mods) await fs.promises.copyFile(path.join(sharedFolder, 'cliente', 'mods', m.file), path.join(modsDir, m.file));
   await fs.promises.writeFile(path.join(gameDir, MANIFEST), JSON.stringify({ server: info.mods.map((m) => m.file), extras: previous.extras || [] }, null, 2));
   return { changed: true, hash: info.hash, count: info.mods.length };

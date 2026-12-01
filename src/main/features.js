@@ -90,14 +90,15 @@ function createFeatures(ctx) {
 
   async function grant(meta, name, key) {
     if (!runner.proc || !datapack.supported(meta)) return;
-    const granted = { ...(meta.achievementsGranted || {}) };
-    const list = new Set(granted[key] || []);
-    if (list.has(name.toLowerCase())) return;
+    const lower = name.toLowerCase();
+    if (((meta.achievementsGranted || {})[key] || []).includes(lower)) return;
     runner.sendCommand(`advancement grant ${name} only bloque:grupo/${key}`, { echo: false });
-    list.add(name.toLowerCase());
-    granted[key] = [...list];
-    await store.setFlags(meta.id, { achievementsGranted: granted });
-    meta.achievementsGranted = granted;
+    const saved = await store.setFlags(meta.id, (m) => {
+      const granted = { ...(m.achievementsGranted || {}) };
+      granted[key] = [...new Set([...(granted[key] || []), lower])];
+      return { achievementsGranted: granted };
+    });
+    meta.achievementsGranted = saved.achievementsGranted;
   }
 
   async function checkStatAchievements(meta) {
@@ -199,6 +200,8 @@ function createFeatures(ctx) {
   // ---------- Al apagarse ----------
 
   async function onEnded(id, status) {
+    // Si enseguida se prende otro, no se toca lo que mide ese.
+    const ended = session;
     const meta = await store.get(id).catch(() => null);
     await health.flush(id).catch(() => {});
     if (status === 'crashed') health.event(id, 'crash');
@@ -212,9 +215,9 @@ function createFeatures(ctx) {
     }
     party.stop();
     if (meta && isProxy(meta)) await ipc.stopNetwork(meta).catch(() => {});
-    if (meta && session && session.id === id && session.javaKey) {
-      const crashedEarly = status === 'crashed' && Date.now() - session.startedAt < 3 * 60 * 1000;
-      let tune = javatune.record(meta, session.javaKey, session.acc, { crashedEarly });
+    if (meta && ended && ended.id === id && ended.javaKey) {
+      const crashedEarly = status === 'crashed' && Date.now() - ended.startedAt < 3 * 60 * 1000;
+      let tune = javatune.record(meta, ended.javaKey, ended.acc, { crashedEarly });
       const result = javatune.evaluate(meta, tune);
       tune = result.tune;
       await store.setFlags(id, { javaTune: tune, ...(result.done ? { javaOverride: result.override } : {}) });
@@ -225,7 +228,7 @@ function createFeatures(ctx) {
       }
     }
     if (meta) phone(meta, `${meta.name} se apagó`, status === 'crashed' ? 'Se cerró con un error.' : 'Ya no está prendido.', [status === 'crashed' ? 'red_circle' : 'black_circle']);
-    session = null;
+    if (session === ended) session = null;
     if (meta && meta.shared) publishClientMods(meta.shared.folder, store.dir(id), meta).catch(() => {});
     setTimeout(() => ipc.manageSleeper().catch(() => {}), 4000);
     setTimeout(() => ipc.manageRemote().catch(() => {}), 4000);
@@ -248,8 +251,7 @@ function createFeatures(ctx) {
         for (const line of String(w.rules).split('\n').map((l) => l.trim()).filter(Boolean).slice(0, 12)) tellraw(meta, name, [{ text: `• ${line}`, color: 'white' }]);
       }
       if (first) {
-        const updated = { ...w, seen: [...(w.seen || []), name].slice(-500) };
-        await store.setFlags(meta.id, { welcome: updated });
+        await store.setFlags(meta.id, (m) => ({ welcome: { ...(m.welcome || w), seen: [...new Set([...((m.welcome || w).seen || []), name])].slice(-500) } }));
       }
     }
     // Logros del grupo: los primeros tres en entrar son "fundadores".
@@ -279,8 +281,7 @@ function createFeatures(ctx) {
     if (action === 'avisar') for (const c of moderation.warnCommands(meta, message.name, 'en este server no se usan esas palabras.')) runner.sendCommand(c, { echo: false });
     if (action === 'echar') runner.sendCommand(`kick ${message.name} No se permiten esas palabras en este server.`, { echo: false });
     const me = await meOrNull();
-    const mod = moderation.withLog(meta, { type: action === 'echar' ? 'filter-kick' : 'filter-warn', player: message.name, text: message.text.slice(0, 200), by: me ? short(me.name) : 'Bloque' });
-    await store.setFlags(meta.id, { moderation: mod });
+    await store.setFlags(meta.id, (m) => ({ moderation: moderation.withLog(m, { type: action === 'echar' ? 'filter-kick' : 'filter-warn', player: message.name, text: message.text.slice(0, 200), by: me ? short(me.name) : 'Bloque' }) }));
   }
 
   // Líneas de la consola: el plugin avisa lo que tapó.
@@ -293,8 +294,7 @@ function createFeatures(ctx) {
     const key = `${m[1]}:${m[2]}`;
     if (lastFilterLog.get(serverId) === key) return;
     lastFilterLog.set(serverId, key);
-    const mod = moderation.withLog(meta, { type: 'filter', player: m[1], text: m[2].slice(0, 200), by: 'Filtro' });
-    await store.setFlags(serverId, { moderation: mod });
+    await store.setFlags(serverId, (now) => ({ moderation: moderation.withLog(now, { type: 'filter', player: m[1], text: m[2].slice(0, 200), by: 'Filtro' }) }));
   }
 
   function onSample(sample) {

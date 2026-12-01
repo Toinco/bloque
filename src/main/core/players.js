@@ -117,13 +117,23 @@ class Players {
     return meta.onlineMode ? premiumProfile(name) : { uuid: offlineUuid(name), name };
   }
 
+  online(name) {
+    return this.runner.state().players.some((p) => p.toLowerCase() === name.toLowerCase());
+  }
+
+  // El número de los de Bedrock lo sabe solo Floodgate, con el jugador adentro.
+  checkBedrockAdmin(id, name) {
+    if (name.startsWith('.') && !(this.running(id) && this.online(name))) throw new Error('Para hacer admin a un jugador de Bedrock, tiene que estar jugando.');
+  }
+
   // Los admins (op) pueden usar todos los comandos del server.
   async setAdmin(id, rawName, on) {
     const name = checkName(rawName);
     // En no premium, "op" con el jugador desconectado anota la cuenta premium
     // (ver add): se escribe la lista y vale desde el próximo arranque.
     const meta = await this.store.get(id);
-    const online = this.runner.state().players.some((p) => p.toLowerCase() === name.toLowerCase());
+    const online = this.online(name);
+    if (on) this.checkBedrockAdmin(id, name);
     if (this.running(id) && (meta.onlineMode || online || !on)) {
       this.runner.sendCommand(`${on ? 'op' : 'deop'} ${name}`);
       return this.afterCommand(id);
@@ -143,6 +153,7 @@ class Players {
   async setRole(id, rawName, role) {
     const name = checkName(rawName);
     if (!ROLES[role]) throw new Error('Rol desconocido.');
+    if (role === 'admin') this.checkBedrockAdmin(id, name);
     const meta = await this.store.get(id);
     const roles = { ...(meta.roles || {}) };
     if (role === 'jugador') delete roles[name.toLowerCase()];
@@ -230,6 +241,11 @@ class Players {
       const byName = new Map();
       for (const p of list) {
         if (!p || !p.name) continue;
+        // Los de Bedrock llevan el número que les da Floodgate: no se toca.
+        if (p.name.startsWith('.') || /^00000000-0000-0000-/.test(p.uuid || '')) {
+          byName.set(p.name.toLowerCase(), p);
+          continue;
+        }
         if (!meta.onlineMode) {
           const exact = seen.get(p.name.toLowerCase()) || p.name;
           const want = offlineUuid(exact);

@@ -18,6 +18,10 @@ const DIR = 'bloque-app';
 // el canal beta en los ajustes, para probarlas antes que todos.
 const DIR_BETA = 'bloque-app-beta';
 
+// Textos adentro de los scripts que instalan, tal cual (con espacios, $ o comillas).
+const shText = (text) => `'${String(text).replace(/'/g, "'\\''")}'`;
+const psText = (text) => `'${String(text).replace(/'/g, "''")}'`;
+
 const isBeta = (version) => /-/.test(String(version));
 const dirFor = (version) => (isBeta(version) ? DIR_BETA : DIR);
 
@@ -175,8 +179,8 @@ class Updater {
         [
           '#!/bin/sh',
           `while kill -0 ${process.pid} 2>/dev/null; do sleep 0.5; done`,
-          `TARGET=${JSON.stringify(target)}`,
-          `NEW=${JSON.stringify(path.join(extracted, appName))}`,
+          `TARGET=${shText(target)}`,
+          `NEW=${shText(path.join(extracted, appName))}`,
           'rm -rf "$TARGET.viejo"',
           'if mv "$TARGET" "$TARGET.viejo" && mv "$NEW" "$TARGET"; then rm -rf "$TARGET.viejo"; else mv "$TARGET.viejo" "$TARGET" 2>/dev/null; open "$(dirname "$NEW")"; exit 1; fi',
           'xattr -dr com.apple.quarantine "$TARGET" 2>/dev/null',
@@ -191,13 +195,15 @@ class Updater {
       const script = path.join(work, 'instalar.ps1');
       await fs.promises.writeFile(
         script,
-        [
+        // Con la marca de UTF-8 al principio: si no, PowerShell lee mal los acentos de
+        // la carpeta del usuario (C:\\Users\\José) y no instala nada.
+        `\ufeff${[
           `Wait-Process -Id ${process.pid} -ErrorAction SilentlyContinue`,
           'Start-Sleep -Seconds 1',
-          `Copy-Item -Path ${JSON.stringify(path.join(extracted, '*'))} -Destination ${JSON.stringify(target)} -Recurse -Force`,
-          `Start-Process ${JSON.stringify(path.join(target, 'Bloque.exe'))}`,
+          `Copy-Item -Path ${psText(path.join(extracted, '*'))} -Destination ${psText(target)} -Recurse -Force`,
+          `Start-Process ${psText(path.join(target, 'Bloque.exe'))}`,
           '',
-        ].join('\r\n'),
+        ].join('\r\n')}`,
       );
       spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script], {
         detached: true,

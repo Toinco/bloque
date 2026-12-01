@@ -87,6 +87,12 @@ let binDir = null;
 // Trabajo que sigue al apagar el server (backup y, si es compartido, subirlo).
 // La app espera a que termine antes de cerrarse.
 let pendingWork = Promise.resolve();
+// Lo último que disparó el server al cambiar de estado (por ejemplo, al apagarse).
+let stateWork = Promise.resolve();
+// Server que se está por prender: todavía trae el mundo o baja Java, así que
+// aún no hay proceso.
+let startingId = null;
+let startWork = Promise.resolve();
 let checkRun = 0;
 let appQuitting = false;
 // Reinicio en curso (programado, o porque el server se cayó): el server se
@@ -390,24 +396,52 @@ async function restartServer(id, reason) {
 }
 
 async function resumeAfterRestart(id) {
-  const meta = await store.get(id).catch(() => null);
-  const reason = restarting ? restarting.reason : 'manual';
+  const mine = restarting;
+  const reason = mine.reason;
+  let own = false;
   try {
     await new Promise((resolve) => setTimeout(resolve, reason === 'crash' ? 5000 : 1500));
-    if (!restarting) return;
-    restarting.resumed = true;
+    // Mientras esperaba lo apagaron (o lo prendieron a mano).
+    if (restarting !== mine) return;
+    mine.resumed = true;
+    startingId = id;
+    own = true;
+    const meta = await store.get(id).catch(() => null);
     const prep = meta ? await features.beforeStart(meta) : { trial: null, notes: [] };
     if (meta) await prepareVoice(meta, meta.shared ? await shared.tunnelSecret(meta) : null).catch(() => {});
+    if (restarting !== mine) {
+      await endSession(id);
+      return;
+    }
     await runner.start(id, { trial: prep.trial });
     features.afterStart(prep.notes);
     if (meta) activity.log(meta, reason === 'crash' ? 'auto-restart' : 'restart').catch(() => {});
   } catch (err) {
     restarting = null;
     applog.log('server', `No se pudo volver a prender: ${err.message}`);
-    tunnel.stop();
-    afterStop(id);
+    await endSession(id);
     notify('Bloque', `No se pudo volver a prender el server: ${err.message}`);
+  } finally {
+    if (own) startingId = null;
   }
+}
+
+// Cierra lo que quedó abierto de un server que se estaba reiniciando y al final
+// no se vuelve a prender: suelta el túnel, guarda y sube el mundo.
+async function endSession(id) {
+  session = null;
+  tunnel.stop();
+  afterStop(id);
+  const meta = await store.get(id).catch(() => null);
+  features.onEnded(id, 'stopped').catch(() => {});
+  if (!meta) return;
+  activity.log(meta, 'stop').catch(() => {});
+  discord(meta, `⚫ **${meta.name}** se apagó.`);
+}
+
+// ¿Esta compu tiene el server? (prendido, o apagado un momento para reiniciarse)
+function hosting(id) {
+  return (runner.state().serverId === id && Boolean(runner.proc)) || Boolean(restarting && restarting.id === id);
 }
 
 // Al apagar el server queda un backup del mundo, salvo que se haya desactivado.
@@ -415,10 +449,11 @@ async function resumeAfterRestart(id) {
 // libera para que lo pueda prender otro.
 function afterStop(id) {
   savingWorld++;
-  pendingWork = pendingWork
-    .then(async () => {
+  const work = shared
+    .exclusive(id, async () => {
       const meta = await store.get(id).catch(() => null);
-      if (!meta) return;
+      // Si ya está prendido de nuevo, se guarda cuando se apague.
+      if (!meta || hosting(id)) return;
       if (meta.autoBackup !== false) {
         send('backups:changed', { serverId: id, status: 'working' });
         try {
@@ -445,6 +480,7 @@ function afterStop(id) {
       savingWorld--;
       refreshAwake();
     });
+  pendingWork = Promise.all([pendingWork, work]);
 }
 
 async function onRunnerState(state) {
@@ -453,6 +489,11 @@ async function onRunnerState(state) {
   refreshAwake();
   const ended = state.status === 'stopped' || state.status === 'crashed';
   if (state.status === 'running') onServerReady(state.serverId);
+  // Sin identificador, es uno que no llegó a prender: no hay nada que guardar.
+  if (ended && !state.serverId) {
+    maybeCheck();
+    return;
+  }
   if (ended) {
     monitor.stop();
     if (state.status === 'crashed') applog.log('server', `Se cayó ${state.serverId}: ${runner.crashReason || 'sin motivo conocido'}`);
@@ -470,7 +511,7 @@ async function onRunnerState(state) {
       }
     }
     if (restarting && restarting.id === state.serverId) {
-      resumeAfterRestart(state.serverId);
+      startWork = resumeAfterRestart(state.serverId);
     } else {
       session = null;
       tunnel.stop();
@@ -621,8 +662,7 @@ async function installUpdate() {
 // se trae lo último, se cambia y se sube.
 async function mutate(id, change) {
   const meta = await store.get(id);
-  const hostingHere = runner.state().serverId === id && runner.proc;
-  if (!meta.shared || hostingHere) return change();
+  if (!meta.shared || hosting(id)) return change();
   return shared.withSession(id, change);
 }
 
@@ -647,7 +687,7 @@ function isRunning(id) {
 }
 
 function requireStopped(id, what) {
-  if (isRunning(id)) throw new Error(`Apagá el server para ${what}.`);
+  if (hosting(id) || startingId === id) throw new Error(`Apagá el server para ${what}.`);
 }
 
 // Dirección para entrar al server: la del túnel prendido, la del túnel compartido o la propia.
@@ -698,7 +738,7 @@ function registerIpc() {
   handle('servers:update', (id, patch) => mutate(id, () => store.update(id, patch)));
   handle('servers:acceptEula', (id) => store.acceptEula(id));
   handle('servers:delete', async (id) => {
-    if (isRunning(id)) throw new Error('Apagá el server antes de borrarlo.');
+    requireStopped(id, 'borrarlo');
     // Va a la papelera, así el mundo se puede recuperar si fue un error.
     const doomed = await store.get(id).catch(() => null);
     if (doomed && doomed.shared && doomed.shared.p2p) {
@@ -957,14 +997,15 @@ function registerIpc() {
     store.get(id).then((meta) => activity.log(meta, 'backup')).catch(() => {});
     return result;
   });
-  handle('backups:restore', (id, file) =>
-    mutate(id, async () => {
+  handle('backups:restore', async (id, file) => {
+    requireStopped(id, 'restaurar un backup');
+    return mutate(id, async () => {
       await backups.restore(id, file);
       // El mundo restaurado puede tener o no los corazones: se vuelven a aplicar.
       await store.setFlags(id, { healthApplied: null });
       store.get(id).then((meta) => activity.log(meta, 'restore', { file })).catch(() => {});
-    }),
-  );
+    });
+  });
   handle('backups:open', async (id) => {
     const dir = backups.dir(id);
     await fs.promises.mkdir(dir, { recursive: true });
@@ -1260,14 +1301,36 @@ async function retryTunnel() {
   if (tunnel.state().status === 'error') throw new Error(tunnel.state().error);
 }
 
-async function startServer(id) {
-  let meta = await store.get(id);
+function startServer(id) {
+  if (startingId) return Promise.reject(new Error(startingId === id ? 'Ese server ya se está prendiendo.' : 'Ya se está prendiendo otro server.'));
+  if (runner.proc) return Promise.reject(new Error(runner.state().serverId === id ? 'Ese server ya está prendido.' : 'Ya hay otro server prendido. Apagalo primero.'));
+  startingId = id;
+  // Uno que se estaba reiniciando queda apagado del todo (si es otro).
+  const gap = restarting;
   restarting = null;
-  if (runner.proc) throw new Error(runner.state().serverId === id ? 'Ese server ya está prendido.' : 'Ya hay otro server prendido. Apagalo primero.');
+  const work = (async () => {
+    if (gap && gap.id !== id) await endSession(gap.id);
+    await stateWork;
+    // Si recién se apagó, primero termina de guardarse (y de subirse).
+    const waiting = savingWorld > 0;
+    if (waiting) send('shared:changed', { serverId: id, status: 'saving' });
+    try {
+      await shared.exclusive(id, () => launchServer(id));
+    } finally {
+      if (waiting) send('shared:changed', { serverId: id, status: 'ready' });
+    }
+  })().finally(() => {
+    startingId = null;
+  });
+  startWork = work.catch(() => {});
+  return work;
+}
+
+async function launchServer(id) {
+  let meta = await store.get(id);
   if (!meta.shared) {
-    const prep = await features.beforeStart(meta);
-    await prepareVoice(meta, null).catch(() => {});
-    await runner.start(id, { trial: prep.trial });
+    const prep = await prepareStart(meta);
+    await runner.start(id, { trial: prep.trial }).catch((err) => startFailed(meta, err));
     features.afterStart(prep.notes);
     startTunnel(meta);
   } else {
@@ -1282,9 +1345,8 @@ async function startServer(id) {
       send('shared:changed', { serverId: id, status: 'downloading' });
       meta = await shared.pull(meta, (p) => send('shared:changed', { serverId: id, status: 'downloading', ...p }));
       send('shared:changed', { serverId: id, status: 'ready' });
-      const prep = await features.beforeStart(meta);
-      await prepareVoice(meta, await shared.tunnelSecret(meta)).catch(() => {});
-      await runner.start(id, { trial: prep.trial });
+      const prep = await prepareStart(meta);
+      await runner.start(id, { trial: prep.trial }).catch((err) => startFailed(meta, err));
       features.afterStart(prep.notes);
       shared.startHeartbeat(meta, () => ({ players: runner.state().players }));
       if (alone) runner.pushLine('Ninguna otra compu del grupo está conectada: uso la última versión que hay en esta. Si alguien jugó después, las dos versiones quedan en el Historial.', 'info');
@@ -1299,9 +1361,27 @@ async function startServer(id) {
   activity.log(meta, 'start').catch(() => {});
 }
 
-function stopServer() {
+async function prepareStart(meta) {
+  const prep = await features.beforeStart(meta);
+  await prepareVoice(meta, meta.shared ? await shared.tunnelSecret(meta) : null).catch(() => {});
+  return prep;
+}
+
+// Si la puerta de una red no llega a prender, sus servers no quedan prendidos.
+async function startFailed(meta, err) {
+  if (isProxy(meta)) await features.stopNetwork(meta).catch(() => {});
+  throw err;
+}
+
+async function stopServer() {
+  const gap = restarting;
   restarting = null;
-  return runner.stop();
+  // Se estaba reiniciando: no hay proceso que cerrar, pero sí mundo que guardar.
+  if (gap && !runner.proc) {
+    if (!gap.resumed) await endSession(gap.id);
+    return;
+  }
+  await runner.stop();
 }
 
 // ---------- Ventana, bandeja y menú ----------
@@ -1489,7 +1569,7 @@ function buildMenu() {
         { label: 'Buscar en la consola', accelerator: 'CmdOrCtrl+F', click: shortcut('find') },
         { label: 'Diagnosticar', accelerator: 'CmdOrCtrl+D', click: shortcut('diagnose') },
         { type: 'separator' },
-        { label: 'Servers anterior', accelerator: 'CmdOrCtrl+Up', click: shortcut('prev-server') },
+        { label: 'Server anterior', accelerator: 'CmdOrCtrl+Up', click: shortcut('prev-server') },
         { label: 'Server siguiente', accelerator: 'CmdOrCtrl+Down', click: shortcut('next-server') },
         ...(process.platform !== 'darwin' ? [{ type: 'separator' }, { label: 'Ajustes de la app…', accelerator: 'Ctrl+,', click: shortcut('app-settings') }] : []),
       ],
@@ -1607,6 +1687,7 @@ app.whenReady().then(async () => {
   worlds = new Worlds(store, runner);
   updater = new Updater({ app, dataDir, settings, machine: () => shared.me(), github });
   await settings.load();
+  shared.hosting = hosting;
   p2p = new P2P({ dataDir, machine: () => shared.me() });
   await p2p.load();
   shared.p2p = p2p;
@@ -1654,6 +1735,7 @@ app.whenReady().then(async () => {
     notify,
     mutate,
     isRunning,
+    isStarting: () => Boolean(startingId) || Boolean(restarting),
     requireStopped,
     startServer,
     stopServer,
@@ -1675,7 +1757,9 @@ app.whenReady().then(async () => {
       if (progress.status === 'done') store.get(session.id).then((meta) => notify('Mundo pregenerado', `Terminó de generar el mundo de ${meta.name}.`)).catch(() => {});
     }
   });
-  runner.on('state', (state) => onRunnerState(state).catch(() => {}));
+  runner.on('state', (state) => {
+    stateWork = Promise.all([stateWork, onRunnerState(state).catch((err) => applog.log('server', err && err.message))]);
+  });
   runner.on('join', async (name) => {
     const { serverId } = runner.state();
     const meta = await store.get(serverId).catch(() => null);
@@ -1777,14 +1861,19 @@ app.whenReady().then(async () => {
 let quitting = false;
 app.on('before-quit', (event) => {
   appQuitting = true;
-  if (quitting || !runner || (!runner.proc && !tunnel.proc && !tunnel.direct && !savingWorld && !(p2p && p2p.proc) && !backups.busy.size && !(features && features.pool.state().length))) {
+  if (quitting || !runner || (!runner.proc && !startingId && !restarting && !tunnel.proc && !tunnel.direct && !savingWorld && !(p2p && p2p.proc) && !backups.busy.size && !(features && features.pool.state().length))) {
     if (features && !quitting) features.shutdown().catch(() => {});
     return;
   }
   event.preventDefault();
   quitting = true;
-  restarting = null;
-  Promise.allSettled([runner.stop(), tunnel.stop(), features ? features.shutdown() : null])
+  // Si justo se estaba prendiendo, se espera un poco para poder cerrarlo bien.
+  stopServer()
+    .catch(() => {})
+    .then(() => Promise.race([startWork, new Promise((resolve) => setTimeout(resolve, 30000))]))
+    .then(() => Promise.allSettled([stopServer(), tunnel.stop(), features ? features.shutdown() : null]))
+    // Recién después de apagarse empieza el backup y la subida.
+    .then(() => stateWork)
     .then(() => pendingWork)
     .then(() => p2p && p2p.flush())
     .catch(() => {})

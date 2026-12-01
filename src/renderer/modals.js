@@ -596,6 +596,15 @@ function bindModalEvents() {
   // Escape cierra la ventana de arriba (menos la de espera).
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape') return;
+    // La pregunta está arriba de todo: se cancela esa y lo de abajo queda abierto.
+    if (!$('modal-confirm').hidden) {
+      $('confirm-cancel').click();
+      return;
+    }
+    if (!$('modal-eula').hidden) {
+      $('eula-cancel').click();
+      return;
+    }
     const open = [...document.querySelectorAll('.modal')].filter((m) => !m.hidden && m.id !== 'busy' && m.id !== 'modal-confirm');
     const top = open[open.length - 1];
     if (top && !(top.id === 'modal-create' && state.creating)) {

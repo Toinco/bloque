@@ -50,6 +50,7 @@ class DiscordBot extends EventEmitter {
 
   setStatus(status, error = null) {
     this.status = status;
+    this.statusAt = Date.now();
     this.error = error;
     this.emit('status', { status, error });
   }
@@ -196,15 +197,14 @@ class DiscordBot extends EventEmitter {
     const name = i.data.name;
     const option = (key) => ((i.data.options || []).find((o) => o.name === key) || {}).value;
     try {
-      if (name === 'prender') {
-        // Prender tarda: primero se avisa "pensando" y después se edita el mensaje.
+      if (name === 'prender' || name === 'apagar') {
+        // Prender y apagar tardan (Discord espera 3 segundos): primero se avisa "pensando" y después se edita el mensaje.
         await this.rest('POST', `/interactions/${i.id}/${i.token}/callback`, { type: 5 });
-        const text = await this.handlers.prender(user);
+        const text = name === 'prender' ? await this.handlers.prender(user) : await this.handlers.apagar(user, { admin });
         await this.rest('PATCH', `/webhooks/${this.appId}/${i.token}/messages/@original`, { content: String(text).slice(0, 1900) });
         return;
       }
       let text = 'No conozco ese comando.';
-      if (name === 'apagar') text = await this.handlers.apagar(user, { admin });
       if (name === 'estado') text = await this.handlers.estado();
       if (name === 'jugadores') text = await this.handlers.jugadores();
       if (name === 'votar') text = await this.handlers.votar(user, option('hora'));

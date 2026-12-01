@@ -44,7 +44,7 @@ function setYamlBlock(text, blockPath, values) {
   for (let i = 0; i < lines.length; i++) {
     const m = /^(\s*)([\w.-]+):\s*(.*)$/.exec(lines[i]);
     if (!m || lines[i].trim().startsWith('#')) continue;
-    const depth = m[1].length / 2;
+    const depth = Math.floor(m[1].length / 2);
     if (start >= 0 && depth <= blockPath.length - 1) {
       end = i;
       break;
@@ -276,7 +276,12 @@ async function writeConfig(store, meta) {
   for (const m of network.members) {
     const memberMeta = await store.get(m.id).catch(() => null);
     if (!memberMeta) continue;
-    members.push({ ...m, meta: memberMeta, alias: m.alias || alias(memberMeta.name), port: port++ });
+    // Dos servers con el mismo nombre necesitan un alias distinto cada uno ("try" es
+    // una palabra de Velocity).
+    const base = m.alias || alias(memberMeta.name);
+    let own = base === 'try' ? 'try-1' : base;
+    for (let n = 2; members.some((o) => o.alias === own); n++) own = `${base}-${n}`;
+    members.push({ ...m, meta: memberMeta, alias: own, port: port++ });
   }
   if (!members.length) throw new Error('La red no tiene servers. Agregá al menos uno.');
   const defaultAlias = (members.find((m) => m.id === network.default) || members[0]).alias;

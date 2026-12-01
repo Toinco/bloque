@@ -79,7 +79,9 @@ class Settings extends EventEmitter {
       this.values[key] = key === 'curseforgeKey' ? value.trim().slice(0, 200) : value;
     }
     await fs.promises.mkdir(path.dirname(this.file), { recursive: true });
-    const tmp = `${this.file}.tmp`;
+    // Dos cambios a la vez no comparten el archivo temporal.
+    this.writes = (this.writes || 0) + 1;
+    const tmp = `${this.file}.${this.writes}.tmp`;
     await fs.promises.writeFile(tmp, JSON.stringify(this.values, null, 2));
     await fs.promises.rename(tmp, this.file);
     this.emit('change', this.get());

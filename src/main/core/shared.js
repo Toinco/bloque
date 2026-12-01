@@ -195,6 +195,9 @@ class Shared {
     this.store = store;
     this.dataDir = dataDir;
     this.heartbeats = new Map();
+    this.turns = new Map();
+    // ¿Esta compu tiene prendido ese server? (lo completa main.js)
+    this.hosting = () => false;
     this.machine = null;
     this.sync = new SyncStore(dataDir);
   }
@@ -211,6 +214,16 @@ class Shared {
     }
     this.machine = { id: info.id, name: info.name || defaultMachineName() };
     return this.machine;
+  }
+
+  // Una cosa por vez con cada server (prenderlo, guardarlo al apagarse, cambiarlo
+  // apagado): si se cruzan, una suelta el server o guarda la versión de la otra.
+  exclusive(id, action) {
+    const next = (this.turns.get(id) || Promise.resolve()).then(action);
+    const tail = next.catch(() => {});
+    this.turns.set(id, tail);
+    tail.then(() => this.turns.get(id) === tail && this.turns.delete(id));
+    return next;
   }
 
   folderOf(meta) {
@@ -340,7 +353,7 @@ class Shared {
     const folder = this.folderOf(meta);
     const state = await readJson(path.join(folder, STATE_FILE));
     const list = await this.sync.listVersions(folder);
-    return list.map((v) => ({ ...v, current: Boolean(state && v.version === state.version) }));
+    return list.map((v) => ({ ...v, current: Boolean(state && v.version === state.version && (!state.rev || !v.rev || v.rev === state.rev)) }));
   }
 
   // Vuelve el server a una versión guardada: la baja y la sube como la más nueva
@@ -384,14 +397,22 @@ class Shared {
   startHeartbeat(meta, extra = () => ({})) {
     this.stopHeartbeat(meta.id);
     const folder = meta.shared.folder;
-    const beat = async () => {
+    // De a uno: dos avisos juntos (entra alguien justo en el de cada 30 s) no se pisan.
+    let last = Promise.resolve();
+    const beat = () => {
+      last = last.then(write, write);
+      return last;
+    };
+    const write = async () => {
+      if (!entry.on) return;
       const me = await this.me();
       const file = path.join(folder, LOCK_FILE);
       const lock = await readJson(file);
       if (lock && lock.machineId === me.id) await writeJson(file, { ...lock, ...extra(), heartbeatAt: new Date().toISOString() }).catch(() => {});
     };
     const timer = setInterval(() => beat().catch(() => {}), HEARTBEAT_MS);
-    this.heartbeats.set(meta.id, { timer, beat });
+    const entry = { timer, beat, on: true, idle: () => last.catch(() => {}) };
+    this.heartbeats.set(meta.id, entry);
   }
 
   // Manda un aviso en el momento (por ejemplo, cuando entra alguien).
@@ -402,12 +423,17 @@ class Shared {
 
   stopHeartbeat(id) {
     const entry = this.heartbeats.get(id);
-    if (entry) clearInterval(entry.timer);
+    if (entry) {
+      clearInterval(entry.timer);
+      entry.on = false;
+    }
     this.heartbeats.delete(id);
+    return entry ? entry.idle() : Promise.resolve();
   }
 
   async release(meta) {
-    this.stopHeartbeat(meta.id);
+    // Un aviso a medio escribir volvería a marcarlo como prendido.
+    await this.stopHeartbeat(meta.id);
     const me = await this.me();
     const file = path.join(meta.shared.folder, LOCK_FILE);
     const lock = await readJson(file);
@@ -417,7 +443,11 @@ class Shared {
 
   // Para cambios con el server apagado (lista de jugadores, mods, ajustes,
   // restaurar un backup): toma el server, trae lo último, cambia y sube.
-  async withSession(id, change) {
+  withSession(id, change) {
+    return this.exclusive(id, () => (this.hosting(id) ? change() : this.session(id, change)));
+  }
+
+  async session(id, change) {
     let meta = await this.store.get(id);
     await this.acquire(meta);
     try {
@@ -454,7 +484,15 @@ class Shared {
     await writeJson(path.join(folder, INFO_FILE), info);
     if (tunnelSecret) await writeJson(path.join(folder, TUNNEL_FILE), { secret: tunnelSecret });
     const updated = await this.store.setFlags(id, { shared: { folder, sharedId: info.sharedId, version: 0, ...(p2p ? { p2p: true } : {}) } });
-    return this.push(updated);
+    try {
+      return await this.push(updated);
+    } catch (err) {
+      // No se pudo copiar (sin espacio, se cerró la nube): queda como antes, para
+      // poder probar de nuevo. Si no, el server no se podría prender más.
+      await this.store.setFlags(id, { shared: null });
+      for (const name of [INFO_FILE, TUNNEL_FILE, STATE_FILE]) await fs.promises.rm(path.join(folder, name), { force: true }).catch(() => {});
+      throw err;
+    }
   }
 
   // Suma a esta compu un server que compartió otro.
@@ -547,7 +585,7 @@ class Shared {
       players: lock && Array.isArray(lock.players) ? lock.players : [],
       savedAt: state ? state.savedAt : null,
       savedBy: state ? state.savedBy : null,
-      upToDate: Boolean(state && state.version === meta.shared.version),
+      upToDate: Boolean(state && sameVersion(state, meta.shared)),
       hasTunnel: Boolean(tunnel && tunnel.secret),
       address: info ? info.address : null,
       bedrockAddress: info ? info.bedrockAddress || null : null,

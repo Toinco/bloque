@@ -112,13 +112,21 @@ async function diagnose({ store, runner, tunnel, shared, id }) {
   // Túnel
   const t = tunnel.state();
   const sharedSecret = meta.shared ? await shared.tunnelSecret(meta).catch(() => null) : null;
-  if (!t.linked && !sharedSecret) {
+  const mode = (meta.connection && meta.connection.mode) || 'playit';
+  if (mode !== 'playit') {
+    // Sin túnel: desde adentro de la casa muchos routers no dejan probar la dirección pública.
+    const label = { directo: 'Conexión directa', tailscale: 'Tailscale', propia: 'Dirección propia' }[mode] || 'Conexión';
+    if (running && t.status === 'error') add('bad', label, t.error || 'La conexión tiene problemas.', { kind: 'retry-tunnel', label: 'Reintentar' });
+    else if (running && t.status === 'online') add('ok', label, `Tus amigos entran a ${t.address}.`);
+    else add('ok', label, 'Se activa al prender el server.');
+  } else if (!t.linked && !sharedSecret) {
     add('warn', 'Túnel', 'El túnel no está conectado: solo pueden entrar los que estén en tu mismo WiFi.', { kind: 'link-tunnel', label: 'Conectar túnel' });
   } else if (running && t.status === 'error') {
     add('bad', 'Túnel', `${t.error || 'El túnel tiene problemas.'}`, { kind: 'retry-tunnel', label: 'Reintentar túnel' });
   } else if (running && t.status === 'online' && t.address) {
     try {
-      const result = await pingServer(t.publicPort ? `${t.address}:${t.publicPort}` : t.address);
+      const host = t.baseAddress || t.address;
+      const result = await pingServer(t.publicPort ? `${host}:${t.publicPort}` : host);
       add('ok', 'Túnel', `Desde internet se entra a ${t.address} (${result.ms} ms).`);
     } catch (err) {
       add('bad', 'Túnel', `El túnel está conectado pero no se puede entrar desde internet (${err.message}). Probá "Reintentar túnel"; si sigue, revisá tu cuenta de playit.gg.`, {

@@ -37,6 +37,7 @@ const { cloudRoots } = require('./core/shared');
 const short = (name) => String(name || '').replace(/\s*\(.*\)\s*$/, '');
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const MC_CHECK_MS = 6 * 3600 * 1000;
+const BOT_RETRY_MS = 10 * 60 * 1000;
 
 module.exports = function featuresIpc(deps) {
   const { ctx, maps, health, community, party, pool, seedPreview, web, bots, controls, grant, phone, botSay, tellraw, filterOut, machineIsLeader, checkStatAchievements } = deps;
@@ -125,10 +126,13 @@ module.exports = function featuresIpc(deps) {
     const state = runner.state();
     const status = meta && ctx.sharedStatuses()[meta.id];
     const elsewhere = Boolean(status && status.host && !status.hostIsMe);
-    const should = meta && meta.eulaAccepted && !runner.proc && !elsewhere && !waking && !isProxy(meta) && state.status !== 'starting';
+    const should = meta && meta.eulaAccepted && !runner.proc && !ctx.isStarting() && !elsewhere && !waking && !isProxy(meta) && state.status !== 'starting';
     if (!should) {
-      if (sleeper && !(meta && sleeperId === meta.id && !runner.proc)) await stopSleeper();
-      if (sleeper && elsewhere) await stopSleeper();
+      if (sleeper && (!meta || sleeperId !== meta.id || runner.proc || elsewhere)) {
+        await stopSleeper();
+        // Sin server dormido ni prendido, el túnel no tiene a dónde llevar.
+        if (!runner.proc && !ctx.isStarting() && !waking) await tunnel.stop();
+      }
       return;
     }
     if (sleeper && sleeperId === meta.id) return;
@@ -213,7 +217,7 @@ module.exports = function featuresIpc(deps) {
     };
   }
 
-  async function refreshBot(meta) {
+  async function refreshBot(meta, { force = false } = {}) {
     const config = await botConfig(meta).catch(() => null);
     const status = ctx.sharedStatuses()[meta.id];
     const elsewhere = Boolean(status && status.host && !status.hostIsMe);
@@ -229,7 +233,10 @@ module.exports = function featuresIpc(deps) {
       }
       return;
     }
-    if (current && current.token === config.token && current.channelId === config.channelId && current.status !== 'error') return;
+    // Con un error (por ejemplo, falta un permiso), se prueba de nuevo cada 10 minutos:
+    // Discord anula el token de los bots que insisten demasiadas veces.
+    const same = current && current.token === config.token && current.channelId === config.channelId;
+    if (same && !force && (current.status !== 'error' || Date.now() - current.statusAt < BOT_RETRY_MS)) return;
     if (current) current.stop();
     const bot = new DiscordBot({ token: config.token, channelId: config.channelId, handlers: await botHandlers(meta) });
     bots.set(meta.id, bot);
@@ -297,7 +304,7 @@ module.exports = function featuresIpc(deps) {
         const { expired, moderation: next } = moderation.expiredBans(meta);
         if (expired.length) {
           for (const name of expired) runner.sendCommand(`pardon ${name}`, { echo: false });
-          await store.setFlags(meta.id, { moderation: next });
+          await store.setFlags(meta.id, (m) => ({ moderation: moderation.expiredBans(m).moderation || next }));
         }
         if (Date.now() - lastAchievements > 10 * 60 * 1000) {
           lastAchievements = Date.now();
@@ -454,9 +461,20 @@ module.exports = function featuresIpc(deps) {
         const handoff = await shared.pendingHandoff(meta).catch(() => null);
         const status = ctx.sharedStatuses()[meta.id];
         if (handoff && !runner.proc && !(status && status.host && !status.hostIsMe)) {
-          await shared.clearHandoff(meta).catch(() => {});
-          ctx.notify(`${short(handoff.fromName)} te pasó ${meta.name}`, 'Lo estoy prendiendo en esta compu…');
-          ctx.startServer(meta.id).catch((err) => ctx.notify('No se pudo recibir el server', err.message));
+          const key = `handoff:${meta.id}:${handoff.at}`;
+          if (!notified.has(key)) ctx.notify(`${short(handoff.fromName)} te pasó ${meta.name}`, 'Lo estoy prendiendo en esta compu…');
+          notified.add(key);
+          // El mundo puede tardar en terminar de llegar: se prueba de nuevo en la
+          // próxima vuelta, mientras el pedido siga vigente (15 minutos).
+          if (!ctx.isStarting()) {
+            ctx
+              .startServer(meta.id)
+              .then(() => shared.clearHandoff(meta))
+              .catch((err) => {
+                if (!notified.has(`${key}:error`)) ctx.notify('Todavía no se pudo recibir el server', `${err.message} Sigo probando.`);
+                notified.add(`${key}:error`);
+              });
+          }
         }
       }
 
@@ -709,7 +727,7 @@ module.exports = function featuresIpc(deps) {
       const version = (versions.find((v) => v.stable) || versions[0]).id;
       const meta = await store.create({ name: name || 'Mi red', type: 'velocity', mcVersion: version, ramMb: 1024, onlineMode }, (p) => ctx.send('install:progress', p));
       const list = [];
-      for (const id of members) {
+      for (const id of new Set(members)) {
         const m = await store.get(id);
         list.push({ id, alias: network.alias(m.name) });
       }
@@ -729,7 +747,7 @@ module.exports = function featuresIpc(deps) {
       requireStopped(id, 'cambiar la red');
       const meta = await store.get(id);
       const list = [];
-      for (const mid of members) {
+      for (const mid of new Set(members)) {
         const m = await store.get(mid);
         list.push({ id: mid, alias: network.alias(m.name) });
       }
@@ -796,8 +814,7 @@ module.exports = function featuresIpc(deps) {
         runner.sendCommand('save-all', { echo: false });
         return true;
       }
-      const meta = await store.get(id);
-      await mutate(id, () => store.setFlags(id, { pendingWorld: { ...(meta.pendingWorld || {}), spawn } }));
+      await mutate(id, () => store.setFlags(id, (m) => ({ pendingWorld: { ...(m.pendingWorld || {}), spawn } })));
       return false;
     }
     handle('world:setSpawn', async (id, { x, z }) => {
@@ -819,9 +836,13 @@ module.exports = function featuresIpc(deps) {
       const original = meta.originalSpawn;
       if (!running && meta.pendingWorld && meta.pendingWorld.spawn) {
         // Todavía no se aplicó: alcanza con olvidarlo.
-        const pending = { ...meta.pendingWorld };
-        delete pending.spawn;
-        await mutate(id, () => store.setFlags(id, { pendingWorld: Object.keys(pending).length ? pending : null }));
+        await mutate(id, () =>
+          store.setFlags(id, (m) => {
+            const pending = { ...(m.pendingWorld || {}) };
+            delete pending.spawn;
+            return { pendingWorld: Object.keys(pending).length ? pending : null };
+          }),
+        );
         const info = await maps.worldInfo(id, { raw: true }).catch(() => null);
         if (info && original && info.spawn.x === original.x && info.spawn.z === original.z) await mutate(id, () => store.setFlags(id, { originalSpawn: null }));
         return { spawn: info ? info.spawn : original, applied: false, pending: false };
@@ -842,8 +863,7 @@ module.exports = function featuresIpc(deps) {
         runner.sendCommand('save-all', { echo: false });
         return { applied: true };
       }
-      const meta = await store.get(id);
-      await mutate(id, () => store.setFlags(id, { pendingWorld: { ...(meta.pendingWorld || {}), border: value } }));
+      await mutate(id, () => store.setFlags(id, (m) => ({ pendingWorld: { ...(m.pendingWorld || {}), border: value } })));
       return { applied: false };
     });
 
@@ -851,7 +871,8 @@ module.exports = function featuresIpc(deps) {
     handle('world:resetDimension', async (id, dim) => {
       requireStopped(id, 'reiniciar esa dimensión');
       return mutate(id, async () => {
-        await backups.create(id, { label: `antes-de-reiniciar-${dim === 'end' ? 'end' : 'nether'}` }).catch(() => {});
+        // Sin backup no se borra nada (salvo que todavía no haya mundo).
+        if ((await worldFolders(store.dir(id)).catch(() => [])).length) await backups.create(id, { label: `antes-de-reiniciar-${dim === 'end' ? 'end' : 'nether'}` });
         const result = await worlds.resetDimension(id, dim);
         activity.log(await store.get(id), 'reset-dim', { dim }).catch(() => {});
         return result;
@@ -1024,48 +1045,62 @@ module.exports = function featuresIpc(deps) {
       if (!isRunning(id)) throw new Error('El server tiene que estar prendido para avisarle.');
       const meta = await store.get(id);
       for (const c of moderation.warnCommands(meta, name, reason)) runner.sendCommand(c, { echo: false });
-      return store.setFlags(id, { moderation: moderation.withLog(meta, { type: 'warn', player: moderation.cleanName(name), reason: reason || '', by: await me() }) });
+      const by = await me();
+      return store.setFlags(id, (m) => ({ moderation: moderation.withLog(m, { type: 'warn', player: moderation.cleanName(name), reason: reason || '', by }) }));
     });
     handle('mod:kick', async (id, name, reason) => {
       if (!isRunning(id)) throw new Error('El server tiene que estar prendido.');
-      const meta = await store.get(id);
+      const by = await me();
       runner.sendCommand(`kick ${moderation.cleanName(name)} ${String(reason || 'Te echaron del server.').replace(/[\r\n]/g, ' ').slice(0, 100)}`, { echo: false });
-      return store.setFlags(id, { moderation: moderation.withLog(meta, { type: 'kick', player: moderation.cleanName(name), reason: reason || '', by: await me() }) });
+      return store.setFlags(id, (m) => ({ moderation: moderation.withLog(m, { type: 'kick', player: moderation.cleanName(name), reason: reason || '', by }) }));
     });
     handle('mod:mute', async (id, name, minutes, reason) => {
       const meta = await store.get(id);
       if (!moderation.pluginSupported(meta)) throw new Error('Silenciar necesita un server Paper, Purpur o Folia (usa el plugin BloqueChat, que viene con la app).');
-      const updated = await mutate(id, () => store.setFlags(id, { moderation: moderation.mute(meta, name, minutes, null, reason) }));
-      const result = await moderation.syncPlugin(store.dir(id), updated, ctx.binDir);
+      const by = await me();
+      let result = { installed: false };
+      // El plugin va adentro del cambio: en un compartido apagado también se sube.
+      const updated = await mutate(id, async () => {
+        const saved = await store.setFlags(id, (m) => ({ moderation: moderation.mute(m, name, minutes, by, reason) }));
+        result = await moderation.syncPlugin(store.dir(id), saved, ctx.binDir);
+        return saved;
+      });
       if (isRunning(id)) tellraw(updated, moderation.cleanName(name), [{ text: `Te silenciaron por ${minutes} minutos.`, color: 'red' }]);
       return { meta: updated, needsRestart: result.installed && isRunning(id) };
     });
     handle('mod:unmute', async (id, name) => {
-      const meta = await store.get(id);
-      const updated = await mutate(id, () => store.setFlags(id, { moderation: moderation.unmute(meta, name, null) }));
-      await moderation.syncPlugin(store.dir(id), updated, ctx.binDir).catch(() => {});
-      return updated;
+      const by = await me();
+      return mutate(id, async () => {
+        const saved = await store.setFlags(id, (m) => ({ moderation: moderation.unmute(m, name, by) }));
+        await moderation.syncPlugin(store.dir(id), saved, ctx.binDir).catch(() => {});
+        return saved;
+      });
     });
     handle('mod:ban', async (id, name, minutes, reason) => {
-      const meta = await store.get(id);
       const clean = moderation.cleanName(name);
-      const updated = await mutate(id, () => store.setFlags(id, { moderation: moderation.tempBan(meta, clean, minutes, null, reason) }));
-      if (isRunning(id)) runner.sendCommand(`ban ${clean} ${String(reason || `Baneado por ${minutes} minutos`).replace(/[\r\n]/g, ' ').slice(0, 100)}`, { echo: false });
-      else {
-        const file = path.join(store.dir(id), 'banned-players.json');
-        const list = (await readJson(file)) || [];
-        const who = await ctx.players.identity(id, clean).catch(() => ({ uuid: null, name: clean }));
-        list.push({ uuid: who.uuid, name: who.name, created: new Date().toISOString().replace('T', ' ').replace(/\..*$/, ' +0000'), source: 'Bloque', expires: 'forever', reason: reason || 'Baneado por un rato' });
-        await fs.promises.writeFile(file, JSON.stringify(list, null, 2));
-      }
-      return updated;
+      const by = await me();
+      // Todo adentro del cambio: en un compartido apagado, el baneo se sube con lo demás.
+      return mutate(id, async () => {
+        if (isRunning(id)) runner.sendCommand(`ban ${clean} ${String(reason || `Baneado por ${minutes} minutos`).replace(/[\r\n]/g, ' ').slice(0, 100)}`, { echo: false });
+        else {
+          const file = path.join(store.dir(id), 'banned-players.json');
+          // Sin su número de cuenta el juego ignora el baneo: mejor avisar que no se pudo.
+          const who = await ctx.players.identity(id, clean);
+          const list = ((await readJson(file)) || []).filter((e) => String(e && e.name).toLowerCase() !== clean.toLowerCase());
+          list.push({ uuid: who.uuid, name: who.name, created: new Date().toISOString().replace('T', ' ').replace(/\..*$/, ' +0000'), source: 'Bloque', expires: 'forever', reason: reason || 'Baneado por un rato' });
+          await writeJson(file, list);
+        }
+        return store.setFlags(id, (m) => ({ moderation: moderation.tempBan(m, clean, minutes, by, reason) }));
+      });
     });
     handle('mod:unban', async (id, name) => {
-      const meta = await store.get(id);
       const clean = moderation.cleanName(name);
-      if (isRunning(id)) runner.sendCommand(`pardon ${clean}`, { echo: false });
-      else await moderation.pardonInFile(store.dir(id), [clean]);
-      return mutate(id, () => store.setFlags(id, { moderation: moderation.unban(meta, clean, null) }));
+      const by = await me();
+      return mutate(id, async () => {
+        if (isRunning(id)) runner.sendCommand(`pardon ${clean}`, { echo: false });
+        else await moderation.pardonInFile(store.dir(id), [clean]);
+        return store.setFlags(id, (m) => ({ moderation: moderation.unban(m, clean, by) }));
+      });
     });
     handle('mod:log', async (id) => moderation.state(await store.get(id)).log);
 
@@ -1109,13 +1144,16 @@ module.exports = function featuresIpc(deps) {
     });
     handle('discord:botSet', async (id, { token, channelId, share }) => {
       const meta = await store.get(id);
-      if (!token) {
+      // token vacío: sacar el bot. Sin token: se cambian los demás datos y queda el de antes.
+      if (token === '') {
         await fs.promises.rm(botFile(id), { force: true });
         if (meta.shared) await fs.promises.rm(path.join(meta.shared.folder, 'discord-bot.json'), { force: true });
         await refreshBot(meta);
         return { configured: false };
       }
-      const config = { token: String(token).trim(), channelId: String(channelId || '').replace(/\D/g, '') };
+      const before = await botConfig(meta);
+      if (!token && !(before && before.token)) throw new Error('Pegá el token del bot.');
+      const config = { token: String(token || before.token).trim(), channelId: String(channelId || '').replace(/\D/g, '') };
       if (!/^[\w-]{20,}\.[\w-]{4,}\.[\w-]{20,}$/.test(config.token)) throw new Error('Ese no parece el token de un bot. Copialo de discord.com/developers → tu app → Bot → Reset Token.');
       if (!config.channelId) throw new Error('Falta el ID del canal (clic derecho en el canal → Copiar ID; hay que activar el modo desarrollador en Discord).');
       // Se prueba antes de guardar.
@@ -1128,7 +1166,7 @@ module.exports = function featuresIpc(deps) {
         await writeJson(botFile(id), config);
       });
       if (meta.shared && share) await writeJson(path.join(meta.shared.folder, 'discord-bot.json'), config);
-      await refreshBot(meta);
+      await refreshBot(meta, { force: true });
       const app = await probe.rest('GET', '/oauth2/applications/@me').catch(() => null);
       return { configured: true, invite: app ? DiscordBot.inviteUrl(app.id) : null };
     });

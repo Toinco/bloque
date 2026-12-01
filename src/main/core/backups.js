@@ -118,7 +118,13 @@ class Backups {
     this.runner.sendCommand('save-off');
     const saved = this.runner.waitForLine(/Saved the (game|world)|All dimensions are saved/i, SAVE_TIMEOUT_MS);
     this.runner.sendCommand('save-all flush');
-    await saved;
+    try {
+      await saved;
+    } catch (err) {
+      // Si no confirmó, el guardado automático tiene que volver a quedar prendido.
+      if (this.runner.proc) this.runner.sendCommand('save-on');
+      throw err;
+    }
   }
 
   async create(id, { auto = false, label = '', onProgress } = {}) {
@@ -170,7 +176,8 @@ class Backups {
       const name = path.basename(file.slice(INC_PREFIX.length));
       await this.sync.removeManifest(this.incDir(id), name);
       await fs.promises.rm(path.join(this.thumbsDir(id), name.replace(/\.json$/, '.png')), { force: true });
-      if (gc) await this.sync.gc(this.incDir(id));
+      // Con un backup en marcha no se limpia: puede estar por usar uno de esos archivos.
+      if (gc && !this.busy.has(id)) await this.sync.gc(this.incDir(id));
       return;
     }
     if (!/^[\w-]+\.zip$/.test(file)) throw new Error('Backup inválido.');

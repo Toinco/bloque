@@ -14,6 +14,38 @@ const TAG = { END: 0, BYTE: 1, SHORT: 2, INT: 3, LONG: 4, FLOAT: 5, DOUBLE: 6, B
 const TYPES = Symbol('tipos');
 const LIST_TYPE = Symbol('tipoLista');
 
+// Java usa "UTF-8 modificado": los emojis van en dos partes de tres bytes, y el
+// carácter cero, en dos. Escribirlos como UTF-8 común deja el archivo ilegible.
+function readJavaText(buf) {
+  if (!buf.includes(0xed) && !buf.includes(0xc0)) return buf.toString('utf8');
+  let out = '';
+  for (let i = 0; i < buf.length; ) {
+    const a = buf[i];
+    if (a < 0x80) {
+      out += String.fromCharCode(a);
+      i += 1;
+    } else if ((a & 0xe0) === 0xc0) {
+      out += String.fromCharCode(((a & 0x1f) << 6) | (buf[i + 1] & 0x3f));
+      i += 2;
+    } else {
+      out += String.fromCharCode(((a & 0x0f) << 12) | ((buf[i + 1] & 0x3f) << 6) | (buf[i + 2] & 0x3f));
+      i += 3;
+    }
+  }
+  return out;
+}
+
+function writeJavaText(text) {
+  const out = [];
+  for (let i = 0; i < text.length; i++) {
+    const c = text.charCodeAt(i);
+    if (c && c < 0x80) out.push(c);
+    else if (c < 0x800) out.push(0xc0 | (c >> 6), 0x80 | (c & 0x3f));
+    else out.push(0xe0 | (c >> 12), 0x80 | ((c >> 6) & 0x3f), 0x80 | (c & 0x3f));
+  }
+  return Buffer.from(out);
+}
+
 class Reader {
   constructor(buffer) {
     this.buf = buffer;
@@ -61,8 +93,7 @@ class Reader {
   string() {
     const len = this.buf.readUInt16BE(this.pos);
     this.pos += 2;
-    // Java usa "UTF-8 modificado"; para nombres y textos comunes es igual.
-    const v = this.buf.toString('utf8', this.pos, this.pos + len);
+    const v = readJavaText(this.buf.subarray(this.pos, this.pos + len));
     this.pos += len;
     return v;
   }
@@ -184,7 +215,7 @@ class Writer {
   }
 
   string(text) {
-    const bytes = Buffer.from(String(text), 'utf8');
+    const bytes = writeJavaText(String(text));
     const len = Buffer.alloc(2);
     len.writeUInt16BE(bytes.length);
     this.push(len);
@@ -263,4 +294,4 @@ function removeKey(compound, key) {
 
 const toNumber = (v) => (typeof v === 'bigint' ? Number(v) : v);
 
-module.exports = { TAG, parse, parseAny, readFile, serialize, writeGzipFile, removeKey, toNumber, TYPES, LIST_TYPE };
+module.exports = { writeJavaText, TAG, parse, parseAny, readFile, serialize, writeGzipFile, removeKey, toNumber, TYPES, LIST_TYPE };

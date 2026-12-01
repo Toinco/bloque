@@ -8,6 +8,13 @@ const path = require('path');
 const BUCKET_MS = 5 * 60 * 1000;
 const KEEP_DAYS = 30;
 
+// El día de esta compu (no el de Greenwich: jugando de noche ya sería mañana).
+function localDay(date) {
+  const d = new Date(date);
+  const pad = (n) => String(n).padStart(2, '0');
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+}
+
 class HealthLog {
   constructor(dataDir) {
     this.root = path.join(dataDir, 'salud');
@@ -99,12 +106,14 @@ class HealthLog {
     const rows = await this.read(id);
     const byDay = new Map();
     for (let i = KEEP_DAYS - 1; i >= 0; i--) {
-      const d = new Date(Date.now() - i * 24 * 3600 * 1000);
-      const key = d.toISOString().slice(0, 10);
+      const d = new Date();
+      d.setHours(12, 0, 0, 0);
+      d.setDate(d.getDate() - i);
+      const key = localDay(d);
       byDay.set(key, { day: key, minutes: 0, tpsSum: 0, tpsW: 0, tpsMin: null, crashes: 0, players: 0, mspt: null, msptSum: 0, msptW: 0 });
     }
     for (const r of rows) {
-      const day = byDay.get(r.t.slice(0, 10));
+      const day = byDay.get(localDay(r.t));
       if (!day) continue;
       if (r.kind === 'crash') day.crashes++;
       if (r.kind !== 'sample') continue;

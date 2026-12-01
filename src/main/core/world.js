@@ -55,6 +55,18 @@ function checkWorldName(name) {
   return clean;
 }
 
+// "Mundo de José (2)" → "Mundo de Jose 2": un mundo que viene de afuera puede
+// tener cualquier nombre.
+function tidyWorldName(name) {
+  const clean = String(name)
+    .normalize('NFD')
+    .replace(/[^\w -]+/g, '')
+    .replace(/^[\s-]+/, '')
+    .slice(0, 32)
+    .trim();
+  return clean || 'importado';
+}
+
 async function dirSize(dir) {
   let total = 0;
   const stack = [dir];
@@ -143,7 +155,7 @@ class Worlds {
     const named = released(meta) >= NAMED_SINCE;
     const props = {};
     const live = [];
-    const clamp = (value, min, max) => Math.max(min, Math.min(max, Math.round(Number(value))));
+    const clamp = (value, min, max) => Math.max(min, Math.min(max, Math.round(Number(value)) || 0));
 
     if (patch.difficulty !== undefined) {
       if (!DIFFICULTIES.includes(patch.difficulty)) throw new Error('Dificultad inválida.');
@@ -198,7 +210,9 @@ class Worlds {
   }
 
   gameruleCommands(rule, value) {
-    return [`gamerule ${rule} ${value}`, `gamerule ${GAMERULES[rule]} ${value}`];
+    // Desde la 1.21.11 el fuego es un número: hasta qué distancia de un jugador se propaga.
+    const modern = rule === 'doFireTick' ? (value ? 128 : 0) : value;
+    return [`gamerule ${rule} ${value}`, `gamerule ${GAMERULES[rule]} ${modern}`];
   }
 
   // Al prender el server se vuelven a mandar las reglas guardadas (por si se
@@ -311,7 +325,7 @@ class Worlds {
       if (!from) throw new Error('No encontré un mundo de Minecraft ahí (falta el archivo level.dat).');
 
       const active = await this.store.worldName(id);
-      const target = asNew ? checkWorldName(name || path.basename(from)) : active;
+      const target = asNew ? checkWorldName(tidyWorldName(name || path.basename(from))) : active;
       if (asNew && fs.existsSync(path.join(dir, target))) throw new Error('Ya hay un mundo con ese nombre en el server.');
       if (!asNew) {
         for (const part of await this.parts(id, active)) await fs.promises.rm(path.join(dir, part), { recursive: true, force: true });

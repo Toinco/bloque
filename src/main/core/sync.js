@@ -82,8 +82,9 @@ async function walk(root, skipTop) {
       if (entry.name === 'session.lock' || entry.name.endsWith('.part') || entry.name === '.DS_Store') continue;
       if (entry.isDirectory()) stack.push(childRel);
       else if (entry.isFile()) {
-        const stat = await fs.promises.stat(path.join(root, childRel));
-        files[childRel] = { size: stat.size, mtimeMs: Math.floor(stat.mtimeMs) };
+        // Con el server prendido, un archivo temporal puede desaparecer en el medio.
+        const stat = await fs.promises.stat(path.join(root, childRel)).catch(() => null);
+        if (stat) files[childRel] = { size: stat.size, mtimeMs: Math.floor(stat.mtimeMs) };
       }
     }
   }
@@ -114,6 +115,10 @@ class SyncCache {
     return h;
   }
 
+  forget(rel) {
+    delete this.data[rel];
+  }
+
   prune(keep) {
     for (const rel of Object.keys(this.data)) if (!keep.has(rel)) delete this.data[rel];
   }
@@ -129,15 +134,28 @@ function objectExists(folder, h) {
   return fs.existsSync(raw) || fs.existsSync(gz);
 }
 
+// Guarda un archivo y devuelve el hash de lo que de verdad se copió: si cambió
+// mientras se copiaba (server prendido), no queda guardado con un hash ajeno.
 async function uploadObject(folder, file, h) {
-  const { raw, gz } = objectPaths(folder, h);
   const compress = !RAW_EXT.has(path.extname(file).toLowerCase());
+  const tmp = path.join(folder, OBJECTS, h.slice(0, 2), `${h}${compress ? '.gz' : ''}.subiendo`);
+  await fs.promises.mkdir(path.dirname(tmp), { recursive: true });
+  const hash = crypto.createHash('sha256');
+  let size = 0;
+  const tap = new Transform({
+    transform(chunk, _enc, done) {
+      hash.update(chunk);
+      size += chunk.length;
+      done(null, chunk);
+    },
+  });
+  await pipeline([fs.createReadStream(file), tap, ...(compress ? [zlib.createGzip({ level: 6 })] : []), fs.createWriteStream(tmp)]);
+  const real = hash.digest('hex');
+  const { raw, gz } = objectPaths(folder, real);
   const dest = compress ? gz : raw;
-  const tmp = `${dest}.subiendo`;
   await fs.promises.mkdir(path.dirname(dest), { recursive: true });
-  if (compress) await pipeline(fs.createReadStream(file), zlib.createGzip({ level: 6 }), fs.createWriteStream(tmp));
-  else await fs.promises.copyFile(file, tmp);
   await fs.promises.rename(tmp, dest);
+  return { h: real, size };
 }
 
 // Copia un objeto de la carpeta compartida a un archivo local, verificando que
@@ -185,20 +203,33 @@ class SyncStore {
     let uploadedBytes = 0;
     let done = 0;
     for (const [rel, info] of entries) {
-      const h = await cache.hash(serverDir, rel, info);
-      manifest.files[rel] = { h, s: info.size };
-      if (!objectExists(folder, h)) {
-        await uploadObject(folder, path.join(serverDir, rel), h);
-        uploaded++;
-        uploadedBytes += info.size;
+      try {
+        let h = await cache.hash(serverDir, rel, info);
+        if (!objectExists(folder, h)) {
+          const real = await uploadObject(folder, path.join(serverDir, rel), h);
+          if (real.h !== h) {
+            h = real.h;
+            info.size = real.size;
+            cache.forget(rel);
+          }
+          uploaded++;
+          uploadedBytes += info.size;
+        }
+        manifest.files[rel] = { h, s: info.size };
+      } catch (err) {
+        // Se borró después de listarlo: no forma parte de esta versión.
+        if (err.code !== 'ENOENT' || fs.existsSync(path.join(serverDir, rel))) throw err;
+        delete files[rel];
+        cache.forget(rel);
       }
       done++;
       if (done % 25 === 0) onProgress({ done, total: entries.length });
     }
     cache.prune(new Set(Object.keys(files)));
     await cache.save();
-    manifest.size = entries.reduce((sum, [, info]) => sum + info.size, 0);
-    manifest.count = entries.length;
+    const saved = Object.values(manifest.files);
+    manifest.size = saved.reduce((sum, f) => sum + f.s, 0);
+    manifest.count = saved.length;
     manifest.uploaded = uploaded;
     manifest.uploadedBytes = uploadedBytes;
     await writeJson(path.join(folder, VERSIONS, name), manifest);
@@ -233,7 +264,9 @@ class SyncStore {
       const entries = Object.entries(manifest.files);
       let done = 0;
       for (const [rel, { h }] of entries) {
-        if (rel.split('/').some((part) => part === '..' || part === '') || path.isAbsolute(rel)) continue;
+        // Una lista mal hecha no puede escribir afuera de la carpeta del server (ni
+        // en Windows, donde también separa la barra invertida).
+        if (rel.split(/[\\/]/).some((part) => part === '..' || part === '') || path.isAbsolute(rel) || path.win32.isAbsolute(rel) || /^[a-z]:/i.test(rel)) continue;
         const have = local[rel] ? await cache.hash(serverDir, rel, local[rel]) : null;
         if (have !== h) {
           const ok = await downloadObject(folder, h, path.join(staging, rel));
@@ -305,7 +338,8 @@ class SyncStore {
       return;
     }
     const numbered = names.filter((n) => /^\d+\.json$/.test(n)).sort();
-    const conflicts = names.filter((n) => n.startsWith('conflicto-') || /\.sync-conflict-/.test(n)).sort();
+    // Los conflictos, del más viejo al más nuevo (el nombre empieza con el de la compu).
+    const conflicts = (await this.listVersions(folder)).filter((v) => v.conflict).map((v) => v.name).reverse();
     for (const old of numbered.slice(0, Math.max(0, numbered.length - KEEP_VERSIONS))) await fs.promises.rm(path.join(dir, old), { force: true });
     for (const old of conflicts.slice(0, Math.max(0, conflicts.length - 5))) await fs.promises.rm(path.join(dir, old), { force: true });
     await this.gc(folder);

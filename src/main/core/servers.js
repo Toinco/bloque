@@ -30,30 +30,27 @@ const MIN_RAM_MB = 1024;
 // Desde Minecraft 1.17 se arrancan con un archivo de argumentos (distinto en
 // Windows y en Mac/Linux); antes, con un .jar propio.
 async function detectLaunch(dir, preferVersion) {
+  // Después de cambiar de versión (o de NeoForge a Forge) puede haber más de una
+  // instalada: primero la que se acaba de instalar.
+  const exact = (name) => Boolean(preferVersion) && (name === preferVersion || name.endsWith(`-${preferVersion}`) || name.includes(`-${preferVersion}-`));
+  const found = [];
   for (const base of ['libraries/net/neoforged/neoforge', 'libraries/net/minecraftforge/forge']) {
-    let versions = [];
-    try {
-      versions = await fs.promises.readdir(path.join(dir, base));
-    } catch {
-      continue;
-    }
-    // Después de cambiar de versión puede haber más de una instalada: primero
-    // la que se acaba de instalar.
-    if (preferVersion) versions.sort((a, b) => Number(b.includes(preferVersion)) - Number(a.includes(preferVersion)));
+    const versions = await fs.promises.readdir(path.join(dir, base)).catch(() => []);
     for (const version of versions) {
       const folder = `${base}/${version}`;
-      if (fs.existsSync(path.join(dir, folder, 'unix_args.txt'))) {
-        return { unixArgs: `${folder}/unix_args.txt`, winArgs: `${folder}/win_args.txt` };
-      }
+      if (fs.existsSync(path.join(dir, folder, 'unix_args.txt'))) found.push({ version, launch: { unixArgs: `${folder}/unix_args.txt`, winArgs: `${folder}/win_args.txt` } });
     }
   }
+  const mine = found.find((f) => exact(f.version));
+  if (mine) return mine.launch;
+  if (found.length && !preferVersion) return found[0].launch;
   const jars = (await fs.promises.readdir(dir)).filter(
     (f) => /^forge-.*\.jar$/i.test(f) && !/installer/i.test(f),
   );
   if (preferVersion) jars.sort((a, b) => Number(b.includes(preferVersion)) - Number(a.includes(preferVersion)));
   const jar = jars.find((f) => /universal/i.test(f) && (!preferVersion || f.includes(preferVersion))) || jars[0];
   if (jar) return { jar };
-  return null;
+  return found.length ? found[0].launch : null;
 }
 
 async function runInstaller(java, dir, args, preferVersion) {
@@ -79,20 +76,54 @@ async function readJson(file) {
   }
 }
 
-async function writeJson(file, data) {
-  const tmp = `${file}.tmp`;
-  await fs.promises.writeFile(tmp, JSON.stringify(data, null, 2));
-  await fs.promises.rename(tmp, file);
+// Cada escritura usa su propio archivo temporal: dos a la vez no se pisan.
+let writes = 0;
+async function replaceFile(file, text) {
+  const tmp = `${file}.${process.pid}-${++writes}.tmp`;
+  await fs.promises.writeFile(tmp, text);
+  for (let i = 0; ; i++) {
+    try {
+      await fs.promises.rename(tmp, file);
+      return;
+    } catch (err) {
+      // En Windows, el antivirus puede trabar el archivo un momento.
+      if (i >= 8 || !['EPERM', 'EBUSY', 'EACCES'].includes(err.code)) {
+        await fs.promises.rm(tmp, { force: true });
+        throw err;
+      }
+      await new Promise((r) => setTimeout(r, 150));
+    }
+  }
+}
+
+function writeJson(file, data) {
+  return replaceFile(file, JSON.stringify(data, null, 2));
+}
+
+// Los cambios a un mismo archivo van de a uno: cada uno lee lo que dejó el
+// anterior, así dos cambios a la vez no se borran entre sí.
+const queues = new Map();
+function inOrder(file, action) {
+  const next = (queues.get(file) || Promise.resolve()).then(action);
+  const tail = next.catch(() => {});
+  queues.set(file, tail);
+  tail.then(() => queues.get(file) === tail && queues.delete(file));
+  return next;
 }
 
 // Cambia solo las claves pedidas de un server.properties y deja el resto del
 // archivo (comentarios y opciones que no conocemos) como estaba.
-async function setProperties(file, changes) {
+function setProperties(file, changes) {
+  return inOrder(file, () => changeProperties(file, changes));
+}
+
+async function changeProperties(file, changes) {
   let lines = [];
   try {
     lines = (await fs.promises.readFile(file, 'utf8')).split(/\r?\n/);
-  } catch {
+  } catch (err) {
     // Todavía no existe: el server completa el resto de las opciones al arrancar.
+    if (err.code !== 'ENOENT') throw err;
   }
   const pending = new Map(Object.entries(changes).map(([k, v]) => [k, String(v)]));
   const out = lines.map((line) => {
@@ -106,7 +137,7 @@ async function setProperties(file, changes) {
   });
   while (out.length && out[out.length - 1] === '') out.pop();
   for (const [key, value] of pending) out.push(`${key}=${value}`);
-  await fs.promises.writeFile(file, `${out.join('\n')}\n`);
+  await replaceFile(file, `${out.join('\n')}\n`);
 }
 
 // Lee server.properties como un objeto { clave: valor } (con los \uXXXX ya
@@ -171,7 +202,7 @@ class ServerStore {
     const servers = await Promise.all(
       entries.filter((e) => e.isDirectory()).map((e) => readJson(path.join(this.root, e.name, META_FILE))),
     );
-    return servers.filter(Boolean).sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+    return servers.filter(Boolean).sort((a, b) => String(a.createdAt).localeCompare(String(b.createdAt)));
   }
 
   async get(id) {
@@ -238,10 +269,26 @@ class ServerStore {
     }
   }
 
+  // Cambia bloque.json: lee, cambia y guarda sin que se meta otro cambio en el medio.
+  change(id, action) {
+    const file = path.join(this.dir(id), META_FILE);
+    return inOrder(file, async () => {
+      const meta = await this.get(id);
+      await action(meta);
+      await writeJson(file, meta);
+      return meta;
+    });
+  }
+
   async update(id, patch) {
-    const meta = await this.get(id);
-    const dir = this.dir(id);
     const props = {};
+    const dir = this.dir(id);
+    const meta = await this.change(id, (m) => this.applyPatch(m, patch, props));
+    if (Object.keys(props).length) await setProperties(path.join(dir, 'server.properties'), props);
+    return meta;
+  }
+
+  applyPatch(meta, patch, props) {
 
     if (patch.name !== undefined) {
       const name = String(patch.name).trim().slice(0, 40);
@@ -256,10 +303,6 @@ class ServerStore {
       meta.onlineMode = Boolean(patch.onlineMode);
       props['online-mode'] = meta.onlineMode;
     }
-
-    if (Object.keys(props).length) await setProperties(path.join(dir, 'server.properties'), props);
-    await writeJson(path.join(dir, META_FILE), meta);
-    return meta;
   }
 
   // Cambia la versión de Minecraft de un server que ya existe: baja el server
@@ -305,7 +348,8 @@ class ServerStore {
       disabled = result.missing;
     }
 
-    Object.assign(meta, {
+    const updated = await this.change(id, (m) => Object.assign(m, {
+      addons: meta.addons,
       mcVersion,
       releaseTime: jar.releaseTime || null,
       javaMajor: jar.javaMajor,
@@ -313,9 +357,11 @@ class ServerStore {
       launch,
       // El marcador de vida puede cambiar de formato entre versiones.
       healthApplied: null,
-    });
-    await writeJson(path.join(dir, META_FILE), meta);
-    return { meta, disabled };
+      // Lo que midió la prueba de Java era con la versión anterior.
+      javaTune: null,
+      javaOverride: null,
+    }));
+    return { meta: updated, disabled };
   }
 
   // Pasa el server a otro tipo (por ejemplo, de Vanilla a Fabric o Paper) con
@@ -382,7 +428,7 @@ class ServerStore {
 
     if (meta.bedrock) notes.push('El acceso desde Bedrock se apagó: volvé a activarlo en Ajustes si lo querés.');
     if (meta.bluemap) notes.push('El mapa web (BlueMap) se apagó: volvé a activarlo si lo querés.');
-    Object.assign(meta, {
+    const updated = await this.change(id, (m) => Object.assign(m, {
       type,
       releaseTime: jar.releaseTime || meta.releaseTime || null,
       javaMajor: jar.javaMajor,
@@ -397,9 +443,8 @@ class ServerStore {
       javaTune: null,
       javaOverride: null,
       healthApplied: null,
-    });
-    await writeJson(path.join(dir, META_FILE), meta);
-    return { meta, notes };
+    }));
+    return { meta: updated, notes };
   }
 
   // Hash del server instalado y el del último build publicado para la misma
@@ -461,17 +506,18 @@ class ServerStore {
   async installAddon(id, project, title) {
     const meta = await this.get(id);
     const [file] = await installProject(this.dir(id), meta, project);
-    meta.addons = { ...meta.addons, [project]: { file, title: title || null } };
-    await writeJson(path.join(this.dir(id), META_FILE), meta);
-    return meta;
+    // Mientras bajaba se pudo haber instalado otro: se suma a lo que haya ahora.
+    return this.change(id, (m) => {
+      m.addons = { ...m.addons, [project]: { file, title: title || null } };
+    });
   }
 
   async removeAddon(id, file) {
     const meta = await this.get(id);
     await removeFile(this.dir(id), meta, file);
-    meta.addons = Object.fromEntries(Object.entries(meta.addons || {}).filter(([, info]) => addonFile(info) !== file));
-    await writeJson(path.join(this.dir(id), META_FILE), meta);
-    return meta;
+    return this.change(id, (m) => {
+      m.addons = Object.fromEntries(Object.entries(m.addons || {}).filter(([, info]) => addonFile(info) !== file));
+    });
   }
 
   async searchAddons(id, query) {
@@ -482,25 +528,23 @@ class ServerStore {
     return listInstalled(this.dir(id), await this.get(id));
   }
 
+  // flags: los valores nuevos, o una función que los calcula con lo guardado
+  // ahora (para agregar algo a una lista sin perder lo que sumó otro).
   async setFlags(id, flags) {
-    const meta = await this.get(id);
-    Object.assign(meta, flags);
-    await writeJson(path.join(this.dir(id), META_FILE), meta);
-    return meta;
+    return this.change(id, (meta) => {
+      Object.assign(meta, typeof flags === 'function' ? flags(meta) : flags);
+    });
   }
 
   // Solo se llama cuando la persona acepta el EULA de Minecraft desde la app.
   async acceptEula(id) {
-    const meta = await this.get(id);
     const dir = this.dir(id);
     await fs.promises.writeFile(
       path.join(dir, 'eula.txt'),
       `# Aceptado desde Bloque el ${new Date().toISOString()} (https://aka.ms/MinecraftEULA)\neula=true\n`,
     );
-    meta.eulaAccepted = true;
-    await writeJson(path.join(dir, META_FILE), meta);
-    return meta;
+    return this.setFlags(id, { eulaAccepted: true });
   }
 }
 
-module.exports = { ServerStore, JAR_FILE, DEFAULT_PORT, MIN_RAM_MB, readProperties, setProperties, escapeProperty, readJson, writeJson, makeId };
+module.exports = { detectLaunch, ServerStore, JAR_FILE, DEFAULT_PORT, MIN_RAM_MB, readProperties, setProperties, escapeProperty, readJson, writeJson, makeId };

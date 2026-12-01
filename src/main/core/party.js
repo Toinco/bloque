@@ -42,6 +42,12 @@ class Party extends EventEmitter {
     if (this.runner.proc) this.runner.sendCommand(command, { echo: false });
   }
 
+  // Desde la 1.21.11 las reglas cambiaron de nombre: se mandan las dos formas.
+  rule(old, modern, value) {
+    this.cmd(`gamerule ${old} ${value}`);
+    this.cmd(`gamerule ${modern} ${value}`);
+  }
+
   quiet(command, pattern) {
     return this.runner.quietCommand(command, pattern, { timeoutMs: 2000 });
   }
@@ -116,7 +122,7 @@ class Party extends EventEmitter {
     let lastHint = 0;
     while (!this.cancelled && Date.now() - started < 10 * 60 * 1000) {
       await sleep(1000);
-      const lines = await this.quiet('execute at @e[tag=bloque_meta,limit=1] run tag @a[distance=..5,limit=1,sort=nearest] add bloque_ganador', /Added tag|No entity|not found|Nothing changed|Se /i);
+      const lines = await this.quiet('execute at @e[tag=bloque_meta,limit=1] run tag @a[distance=..5,limit=1,sort=nearest] add bloque_ganador', /Added tag|No entity|not found|Nothing changed/i);
       const m = lines[0] && /Added tag '?bloque_ganador'? to (\S+)/i.exec(lines[0]);
       if (m) {
         winner = m[1].replace(/[^\w.]/g, '');
@@ -150,7 +156,7 @@ class Party extends EventEmitter {
     const seeker = m ? m[1].replace(/[^\w.]/g, '') : players[0];
     this.cmd('scoreboard objectives remove bloque_golpe');
     this.cmd('scoreboard objectives add bloque_golpe minecraft.custom:minecraft.damage_taken');
-    this.cmd('gamerule fallDamage false');
+    this.rule('fallDamage', 'fall_damage', false);
     this.cmd(`effect give ${seeker} minecraft:blindness 30 1 true`);
     this.cmd(`effect give ${seeker} minecraft:slowness 30 255 true`);
     this.cmd(`tellraw @a ${json(`🙈 Escondidas: busca ${seeker}. Los demás tienen 30 segundos para esconderse.`)}`);
@@ -197,7 +203,7 @@ class Party extends EventEmitter {
     this.cmd('effect clear @a minecraft:blindness');
     this.cmd('effect clear @a minecraft:slowness');
     this.cmd('scoreboard objectives remove bloque_golpe');
-    this.cmd('gamerule fallDamage true');
+    this.rule('fallDamage', 'fall_damage', true);
   }
 
   // ---------- PvP por equipos ----------
@@ -218,7 +224,7 @@ class Party extends EventEmitter {
     this.cmd('scoreboard objectives remove bloque_kills');
     this.cmd(`scoreboard objectives add bloque_kills playerKillCount ${json('Bajas', 'yellow')}`);
     this.cmd('scoreboard objectives setdisplay sidebar bloque_kills');
-    this.cmd('gamerule keepInventory true');
+    this.rule('keepInventory', 'keep_inventory', true);
     for (const item of ['iron_sword', 'bow', 'arrow 32', 'shield', 'cooked_beef 16', 'iron_chestplate', 'iron_helmet']) this.cmd(`give @a minecraft:${item}`);
     this.cmd(`tellraw @a ${json(`⚔ PvP por equipos: rojos (${red.join(', ')}) contra azules (${blue.join(', ')}). 10 minutos. ¡Ponete la armadura!`)}`);
     this.update({ status: 'running', text: 'Rojos contra azules' });
@@ -255,7 +261,7 @@ class Party extends EventEmitter {
     this.cmd('team remove bloque_rojo');
     this.cmd('team remove bloque_azul');
     this.cmd('scoreboard objectives remove bloque_kills');
-    this.cmd(`gamerule keepInventory ${keepInventory}`);
+    this.rule('keepInventory', 'keep_inventory', keepInventory);
   }
 }
 

@@ -843,6 +843,223 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     assert.ok(!(await gh.check()).admin);
   });
 
+  // ---------- Bugs que ya pasaron una vez ----------
+
+  const bugStore = async (name, meta = {}) => {
+    const { ServerStore } = core('servers');
+    const dir = path.join(tmp, name);
+    const store = new ServerStore(dir);
+    fs.mkdirSync(store.dir('uno'), { recursive: true });
+    await store.writeMeta({ id: 'uno', name: 'Uno', type: 'paper', mcVersion: '1.21.4', createdAt: '2026-01-01T00:00:00.000Z', ...meta });
+    return store;
+  };
+
+  await test('Server: dos cambios a la vez no se borran entre sí', async () => {
+    const store = await bugStore('bug-flags');
+    await Promise.all([...Array(20)].map((_, i) => store.setFlags('uno', (m) => ({ lista: [...(m.lista || []), i] }))));
+    await Promise.all([...Array(10)].map((_, i) => store.setProps('uno', { [`clave-${i}`]: i })));
+    assert.strictEqual((await store.get('uno')).lista.length, 20);
+    assert.strictEqual(Object.keys(await store.properties('uno')).length, 10);
+    assert.deepStrictEqual(fs.readdirSync(store.dir('uno')).filter((n) => n.endsWith('.tmp')), []);
+  });
+
+  await test('Server: de NeoForge a Forge arranca el recién instalado', async () => {
+    const dir = path.join(tmp, 'bug-forge');
+    for (const f of ['net/neoforged/neoforge/21.1.77', 'net/minecraftforge/forge/1.21.1-52.0.1']) {
+      fs.mkdirSync(path.join(dir, 'libraries', f), { recursive: true });
+      fs.writeFileSync(path.join(dir, 'libraries', f, 'unix_args.txt'), '');
+    }
+    const { detectLaunch } = core('servers');
+    assert.match((await detectLaunch(dir, '52.0.1')).unixArgs, /minecraftforge/);
+    assert.match((await detectLaunch(dir, '21.1.77')).unixArgs, /neoforged/);
+  });
+
+  await test('Backup: si el server no confirma que guardó, vuelve a guardar solo', async () => {
+    const { Backups } = core('backups');
+    const store = await bugStore('bug-backup');
+    const sent = [];
+    const runner = { proc: {}, state: () => ({}), sendCommand: (c) => sent.push(c), waitForLine: () => Promise.reject(new Error('no confirmó')) };
+    await assert.rejects(new Backups(store, runner).pauseSaving(), /no confirmó/);
+    assert.deepStrictEqual(sent, ['save-off', 'save-all flush', 'save-on']);
+  });
+
+  await test('Sincronizar: un archivo que cambia mientras se copia no queda dañado', async () => {
+    const { SyncStore } = core('sync');
+    const data = path.join(tmp, 'bug-sync');
+    const server = path.join(data, 'server');
+    const folder = path.join(data, 'carpeta');
+    fs.mkdirSync(path.join(server, 'world'), { recursive: true });
+    const file = path.join(server, 'world', 'r.0.0.mca');
+    fs.writeFileSync(file, 'viejo');
+    const sync = new SyncStore(data);
+    // Como si hubiera cambiado justo después de calcularle el hash.
+    const stat = fs.statSync(file);
+    fs.mkdirSync(path.join(data, 'sync-cache'), { recursive: true });
+    fs.writeFileSync(path.join(data, 'sync-cache', 'x.json'), JSON.stringify({ 'world/r.0.0.mca': { size: stat.size, mtimeMs: Math.floor(stat.mtimeMs), h: 'ab'.repeat(32) } }));
+    await sync.upload(folder, server, 'x', new Set(), { version: 1 }, '000001.json');
+    const out = path.join(data, 'otro');
+    fs.mkdirSync(out);
+    await sync.download(folder, out, 'y', new Set(), await sync.manifest(folder, '000001.json'));
+    assert.strictEqual(fs.readFileSync(path.join(out, 'world', 'r.0.0.mca'), 'utf8'), 'viejo');
+    // Una lista con rutas raras no escribe afuera.
+    const m = await sync.manifest(folder, '000001.json');
+    const h = m.files['world/r.0.0.mca'].h;
+    m.files = { '..\\..\\malo.txt': { h }, '../malo.txt': { h }, 'C:malo.txt': { h }, 'bien.txt': { h } };
+    await sync.download(folder, out, 'y', new Set(), m);
+    assert.deepStrictEqual(fs.readdirSync(out), ['bien.txt']);
+  });
+
+  await test('Sincronizar: se borran los conflictos más viejos, no los de un nombre', async () => {
+    const { SyncStore } = core('sync');
+    const folder = path.join(tmp, 'bug-conflictos');
+    fs.mkdirSync(path.join(folder, 'versiones'), { recursive: true });
+    const add = (who, day) => fs.writeFileSync(path.join(folder, 'versiones', `conflicto-${who}-${day}.json`), JSON.stringify({ savedAt: `2026-11-0${day}T00:00:00.000Z`, files: {} }));
+    for (const day of [1, 2, 3, 4, 5]) add('Zoe', day);
+    add('Ana', 6);
+    await new SyncStore(tmp).prune(folder);
+    const left = fs.readdirSync(path.join(folder, 'versiones'));
+    assert.ok(left.includes('conflicto-Ana-6.json') && !left.includes('conflicto-Zoe-1.json') && left.length === 5, left.join());
+  });
+
+  await test('Compartido: si no se pudo copiar, se puede probar de nuevo', async () => {
+    const { Shared } = core('shared');
+    const store = await bugStore('bug-compartir');
+    const folder = path.join(tmp, 'bug-carpeta');
+    fs.mkdirSync(folder);
+    const shared = new Shared(store, store.dataDir);
+    const { upload } = shared.sync;
+    shared.sync.upload = async () => {
+      throw new Error('sin espacio');
+    };
+    await assert.rejects(shared.share('uno', folder), /sin espacio/);
+    assert.ok(!(await store.get('uno')).shared);
+    shared.sync.upload = upload;
+    assert.strictEqual((await shared.share('uno', folder)).shared.version, 1);
+  });
+
+  await test('Compartido: dos cambios seguidos no se pisan ni sueltan el server prendido', async () => {
+    const { Shared } = core('shared');
+    const store = await bugStore('bug-turnos');
+    const folder = path.join(tmp, 'bug-turnos-carpeta');
+    fs.mkdirSync(folder);
+    const shared = new Shared(store, store.dataDir);
+    await shared.share('uno', folder);
+    await Promise.all([1, 2, 3].map((n) => shared.withSession('uno', () => store.setFlags('uno', { [`c${n}`]: n }))));
+    assert.strictEqual((await store.get('uno')).shared.version, 4);
+    // Se prende mientras otro cambio espera su turno: ese ya no toma ni suelta nada.
+    let on = false;
+    shared.hosting = () => on;
+    const start = shared.exclusive('uno', async () => {
+      const meta = await store.get('uno');
+      await shared.acquire(meta);
+      shared.startHeartbeat(meta);
+      on = true;
+    });
+    await Promise.all([start, shared.withSession('uno', () => store.setFlags('uno', { c4: 4 }))]);
+    const meta = await store.get('uno');
+    assert.ok(await shared.lockInfo(meta));
+    // Un aviso en marcha al apagar no lo vuelve a marcar como prendido.
+    shared.beatNow('uno');
+    await shared.release(meta);
+    await new Promise((r) => setTimeout(r, 50));
+    assert.strictEqual(await shared.lockInfo(meta), null);
+  });
+
+  await test('Región: un archivo sin relleno al final no corre los demás chunks', async () => {
+    const region = core('region');
+    const file = path.join(tmp, 'r.0.0.mca');
+    fakeRegion(file, { inhabited: 10 });
+    const one = fs.readFileSync(file);
+    const chunk = one.subarray(8192);
+    const count = one[3];
+    const buf = Buffer.alloc(8192 + count * 4096 * 3);
+    // Tres chunks; el primero por orden es el último del archivo y está cortado.
+    for (const [i, at] of [[0, 2 + count * 2], [1, 2], [2, 2 + count]]) {
+      buf.writeUInt32BE((at << 8) | count, i * 4);
+      chunk.copy(buf, at * 4096);
+    }
+    const used = 5 + chunk.readUInt32BE(0);
+    fs.writeFileSync(file, buf.subarray(0, 8192 + count * 4096 * 2 + used));
+    await region.rewriteWithout(file, [2]);
+    const out = fs.readFileSync(file);
+    for (const loc of region.locations(out).filter(Boolean)) assert.ok(region.readChunk(out, loc, file), `chunk ${loc.index}`);
+  });
+
+  await test('NBT: los emojis quedan como los escribe Java', () => {
+    const nbt = core('nbt');
+    const bytes = nbt.serialize({ LevelName: 'Casa 🏠 ñ' });
+    assert.ok(bytes.includes(Buffer.from([0xed, 0xa0, 0xbc, 0xed, 0xbf, 0xa0])));
+    assert.strictEqual(nbt.parse(bytes).LevelName, 'Casa 🏠 ñ');
+  });
+
+  await test('Jugadores: los de Bedrock mantienen su número', async () => {
+    const { Players } = core('players');
+    const store = await bugStore('bug-bedrock', { onlineMode: false });
+    const list = [{ uuid: '00000000-0000-0000-0009-01f64f65c7c3', name: '.Toinco' }, { uuid: 'mal', name: 'Pepe' }];
+    fs.writeFileSync(path.join(store.dir('uno'), 'whitelist.json'), JSON.stringify(list));
+    const players = new Players(store, { state: () => ({ players: [] }) });
+    await players.fixUuids('uno');
+    const after = JSON.parse(fs.readFileSync(path.join(store.dir('uno'), 'whitelist.json'), 'utf8'));
+    assert.strictEqual(after[0].uuid, list[0].uuid);
+    assert.notStrictEqual(after[1].uuid, 'mal');
+    await assert.rejects(players.setRole('uno', '.Toinco', 'admin'), /Bedrock/);
+    assert.ok(!(await store.get('uno')).roles);
+  });
+
+  await test('Consola: el chat no puede hacer aparecer jugadores', () => {
+    const { ServerRunner } = core('runner');
+    const r = new ServerRunner({});
+    r.status = 'running';
+    for (const line of ['[12:00:00 INFO]: Ana joined the game', '[12:00:00] [Server thread/INFO]: Beto joined the game', '[01Dec2026 12:00:00.000] [Server thread/INFO] [net.minecraft.server.MinecraftServer/]: Ceci joined the game', '[12:00:00 INFO]: .Dani joined the game']) r.handleLine(line, 'out');
+    for (const line of ['[12:00:00 INFO]: <Ana> ]: Falso joined the game', '[12:00:00 INFO]: * Ana ]: Falso joined the game', '[12:00:00 INFO]: [Not Secure] <Ana> x]: Falso joined the game']) r.handleLine(line, 'out');
+    assert.deepStrictEqual(r.state().players, ['.Dani', 'Ana', 'Beto', 'Ceci']);
+    r.handleLine('[12:00:00 INFO]: Ana left the game', 'out');
+    assert.ok(!r.state().players.includes('Ana'));
+  });
+
+  await test('Java: no usa uno más viejo que el que pide la versión', () => {
+    const { javaChoice } = core('runner');
+    assert.strictEqual(javaChoice({ javaMajor: 25, javaOverride: { major: 21, gc: 'zgc' } }).major, 25);
+    assert.strictEqual(javaChoice({ javaMajor: 21, javaOverride: { major: 25, gc: 'g1' } }).major, 25);
+  });
+
+  await test('Panel web: con un código nuevo se puede volver a probar', () => {
+    const { WebPanel } = core('web');
+    const panel = new WebPanel({});
+    panel.fails.set('1.1.1.1', 99);
+    panel.newPin();
+    assert.strictEqual(panel.fails.size, 0);
+  });
+
+  await test('Red: dos servers con el mismo nombre no rompen Velocity', async () => {
+    const { ServerStore } = core('servers');
+    const network = core('network');
+    const store = new ServerStore(path.join(tmp, 'bug-red'));
+    for (const id of ['a', 'b', 'red']) {
+      fs.mkdirSync(store.dir(id), { recursive: true });
+      await store.writeMeta({ id, name: 'Survival', type: id === 'red' ? 'velocity' : 'paper', port: 25565, onlineMode: true });
+    }
+    const { members } = await network.writeConfig(store, { ...(await store.get('red')), network: { members: [{ id: 'a', alias: 'survival' }, { id: 'b', alias: 'survival' }] } });
+    assert.deepStrictEqual(members.map((m) => m.alias), ['survival', 'survival-2']);
+  });
+
+  await test('Pasar de compu: Forge lleva lo que necesita para prender, y las fotos', async () => {
+    const transfer = core('transfer');
+    const store = await bugStore('bug-mudanza', { type: 'forge' });
+    const put = (file) => {
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, 'x');
+    };
+    put(path.join(store.dir('uno'), 'libraries', 'a.txt'));
+    put(path.join(store.dataDir, 'mapa-privado', 'uno', 'marcas.json'));
+    put(path.join(store.dataDir, 'fotos-privadas', 'uno', 'f.png'));
+    const file = path.join(tmp, 'todo.bloque');
+    await transfer.exportAll(store.dataDir, file);
+    const other = path.join(tmp, 'bug-otra-compu');
+    await transfer.importAll(other, file);
+    for (const f of ['servers/uno/libraries/a.txt', 'mapa-privado/uno/marcas.json', 'fotos-privadas/uno/f.png']) assert.ok(fs.existsSync(path.join(other, f)), f);
+  });
+
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(`\n${passed} bien, ${failed} mal`);
   process.exit(failed ? 1 : 0);

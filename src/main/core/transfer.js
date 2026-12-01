@@ -15,12 +15,18 @@ const execFileAsync = promisify(execFile);
 
 const FORMAT = 1;
 // Lo que pesa y se puede volver a bajar: no se lleva nunca.
+// Lo que no está en ningún otro lado: sin esto se perdían las marcas del mapa y
+// las fotos al cambiar de compu.
+const DATA_DIRS = ['bots', 'grupo', 'actividad', 'salud', 'mapa-privado', 'fotos', 'fotos-privadas'];
 const ALWAYS_SKIP = new Set(['libraries', 'versions', 'cache', '.fabric', 'logs', 'crash-reports', 'bluemap']);
 
-async function copyServer(src, dest, withWorlds) {
+// Forge y NeoForge arrancan desde libraries, que arma su instalador: sin esa
+// carpeta, en la otra compu no prenden.
+async function copyServer(src, dest, withWorlds, type) {
+  const keep = type === 'forge' || type === 'neoforge' ? new Set(['libraries']) : new Set();
   await fs.promises.mkdir(dest, { recursive: true });
   for (const entry of await fs.promises.readdir(src, { withFileTypes: true })) {
-    if (ALWAYS_SKIP.has(entry.name)) continue;
+    if (ALWAYS_SKIP.has(entry.name) && !keep.has(entry.name)) continue;
     const from = path.join(src, entry.name);
     if (entry.isDirectory()) {
       const isWorld = fs.existsSync(path.join(from, 'level.dat'));
@@ -45,7 +51,7 @@ async function exportAll(dataDir, dest, { withWorlds = false, withBackups = fals
       await fs.promises.mkdir(path.join(root, 'playit'));
       await fs.promises.copyFile(path.join(dataDir, 'playit', 'secret.txt'), path.join(root, 'playit', 'secret.txt'));
     }
-    for (const dir of ['bots', 'grupo', 'actividad', 'salud']) {
+    for (const dir of DATA_DIRS) {
       if (fs.existsSync(path.join(dataDir, dir))) await fs.promises.cp(path.join(dataDir, dir), path.join(root, dir), { recursive: true });
     }
     const serversDir = path.join(dataDir, 'servers');
@@ -57,7 +63,7 @@ async function exportAll(dataDir, dest, { withWorlds = false, withBackups = fals
         await fs.promises.mkdir(path.join(root, 'servers', name), { recursive: true });
         await fs.promises.copyFile(path.join(serversDir, name, 'bloque.json'), path.join(root, 'servers', name, 'bloque.json'));
       } else {
-        await copyServer(path.join(serversDir, name), path.join(root, 'servers', name), withWorlds);
+        await copyServer(path.join(serversDir, name), path.join(root, 'servers', name), withWorlds, meta.type);
       }
       if (withBackups && fs.existsSync(path.join(dataDir, 'backups', name))) await fs.promises.cp(path.join(dataDir, 'backups', name), path.join(root, 'backups', name), { recursive: true });
       servers++;
@@ -107,7 +113,7 @@ async function importAll(dataDir, file, { settings = true, tunnel = true } = {})
       await fs.promises.mkdir(path.join(dataDir, 'playit'), { recursive: true });
       await fs.promises.copyFile(path.join(root, 'playit', 'secret.txt'), path.join(dataDir, 'playit', 'secret.txt'));
     }
-    for (const dir of ['bots', 'grupo', 'actividad', 'salud']) {
+    for (const dir of DATA_DIRS) {
       if (fs.existsSync(path.join(root, dir))) await fs.promises.cp(path.join(root, dir), path.join(dataDir, dir), { recursive: true, force: false, errorOnExist: false });
     }
     return { added, skipped, shared, withWorlds: info.withWorlds };

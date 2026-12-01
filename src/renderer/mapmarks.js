@@ -49,6 +49,7 @@ async function loadMapMarks() {
   };
   await refresh(false);
   // Las marcas que ponen los demás van apareciendo solas.
+  clearInterval(mapMarks.timer);
   if (opened === mapEd.opened) mapMarks.timer = setInterval(() => refresh(true), MARK_POLL_MS);
 }
 

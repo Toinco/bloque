@@ -37,12 +37,16 @@ async function syncPlugin(serverDir, meta, binDir) {
   const pluginsDir = path.join(serverDir, 'plugins');
   const target = path.join(pluginsDir, PLUGIN_FILE);
   let installed = false;
-  if (needed && !fs.existsSync(target)) {
-    const source = path.join(binDir, 'plugins', PLUGIN_FILE);
-    if (!fs.existsSync(source)) throw new Error('Falta el plugin BloqueChat en esta instalación de Bloque.');
-    await fs.promises.mkdir(pluginsDir, { recursive: true });
-    await fs.promises.copyFile(source, target);
-    installed = true;
+  if (needed) {
+    const wanted = await fs.promises.readFile(path.join(binDir, 'plugins', PLUGIN_FILE)).catch(() => null);
+    const have = await fs.promises.readFile(target).catch(() => null);
+    if (!wanted && !have) throw new Error('Falta el plugin BloqueChat en esta instalación de Bloque.');
+    // También se actualiza si esta versión de Bloque trae uno más nuevo.
+    if (wanted && !(have && have.equals(wanted))) {
+      await fs.promises.mkdir(pluginsDir, { recursive: true });
+      await fs.promises.writeFile(target, wanted);
+      installed = true;
+    }
   }
   if (!fs.existsSync(target)) return { installed: false };
   const dataDir = path.join(pluginsDir, 'BloqueChat');

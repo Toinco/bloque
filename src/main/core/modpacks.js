@@ -43,6 +43,12 @@ async function copyOverrides(from, to) {
   await fs.promises.cp(from, to, { recursive: true, force: true });
 }
 
+// El pack puede traer su propio server.properties: el puerto y si acepta no
+// premium son los que eligió la persona.
+function keepOwnProps(store, meta) {
+  return store.setProps(meta.id, { 'server-port': meta.port, 'online-mode': meta.onlineMode });
+}
+
 // ---------- Modrinth ----------
 
 async function searchModrinth(query) {
@@ -100,6 +106,7 @@ async function installModrinth(store, { project, name, ramMb, onlineMode }, onPr
       });
       await copyOverrides(path.join(extracted, 'overrides'), dir);
       await copyOverrides(path.join(extracted, 'server-overrides'), dir);
+      await keepOwnProps(store, meta);
       const saved = await store.setFlags(meta.id, { modpack: { source: 'modrinth', project, version: version.version_number, title: info.title } });
       return { meta: saved, blocked: [], removed: [] };
     } catch (err) {
@@ -191,6 +198,7 @@ async function installCurseforge(store, key, { project, name, ramMb, onlineMode 
         await downloadFile(info.downloadUrl, path.join(dir, 'mods', info.fileName), { sha1: sha1 && sha1.value });
       });
       await copyOverrides(path.join(extracted, manifest.overrides || 'overrides'), dir);
+      await keepOwnProps(store, meta);
       // CurseForge no dice qué mods son solo para el jugador: se consulta a
       // Modrinth y se sacan los que no corren en un server.
       const removed = await dropClientOnly(path.join(dir, 'mods'));
