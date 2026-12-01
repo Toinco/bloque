@@ -532,6 +532,12 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     assert.equal(fs.readFileSync(path.join(b.store.dir(mb.id), 'world', 'level.dat'), 'utf8'), 'de beto');
   });
 
+  await test('Estadísticas: el mismo jugador con dos identificadores sale una vez', () => {
+    const { mergeByName } = core('stats.js');
+    const list = mergeByName([{ uuid: 'a', name: 'toinco', hours: 4, mined: 10 }, { uuid: 'b', name: 'Toinco', hours: 1, mined: 5 }, { uuid: 'c', name: 'otro', hours: 2, mined: 1 }]);
+    assert.deepEqual(list, [{ uuid: 'a', name: 'toinco', hours: 5, mined: 15 }, { uuid: 'c', name: 'otro', hours: 2, mined: 1 }]);
+  });
+
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(`\n${passed} bien, ${failed} mal`);
   process.exit(failed ? 1 : 0);

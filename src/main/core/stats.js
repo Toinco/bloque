@@ -48,6 +48,23 @@ function parseLegacy(data) {
   };
 }
 
+// Si el server pasó de premium a no premium (o al revés), el mismo jugador
+// tiene dos archivos, uno por cada identificador: se muestran sumados.
+function mergeByName(players) {
+  const byName = new Map();
+  for (const p of players) {
+    const key = p.name.toLowerCase();
+    const same = byName.get(key);
+    if (!same) {
+      byName.set(key, { ...p });
+      continue;
+    }
+    if (p.hours > same.hours) Object.assign(same, { uuid: p.uuid, name: p.name });
+    for (const [field, value] of Object.entries(p)) if (typeof value === 'number') same[field] += value;
+  }
+  return [...byName.values()];
+}
+
 async function playerStats(store, id) {
   const dir = store.dir(id);
   // Minecraft 26 guarda las estadísticas en players/stats; antes, en stats.
@@ -69,7 +86,7 @@ async function playerStats(store, id) {
     const values = data.stats ? parseModern(data.stats) : parseLegacy(data);
     players.push({ uuid, name: names.get(uuid) || uuid.slice(0, 8), ...values });
   }
-  return players.sort((a, b) => b.hours - a.hours);
+  return mergeByName(players).sort((a, b) => b.hours - a.hours);
 }
 
-module.exports = { playerStats };
+module.exports = { playerStats, mergeByName };

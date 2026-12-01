@@ -171,7 +171,7 @@ async function loadStats() {
     wrap.replaceChildren(emptyRow('Todavía no hay estadísticas: aparecen cuando alguien juega un rato (y se guarda el mundo).'));
     return;
   }
-  const table = el('table', 'stats');
+  const table = el('table', 'stats-table');
   const head = el('tr');
   for (const label of ['#', 'Jugador', 'Horas', 'Muertes', 'Bichos', 'Bloques rotos', 'Km recorridos']) head.append(el('th', '', label));
   table.append(head);
