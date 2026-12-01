@@ -11,13 +11,15 @@ const path = require('path');
 //   propia pestaña. Algunos los da el juego solo (matar al dragón) y otros los
 //   da la app (horas jugadas).
 
+const { readSpawn } = require('./warmup');
+
 const NAME = 'bloque';
 const released = (meta) => (meta.releaseTime ? Date.parse(meta.releaseTime) : Infinity);
 const since = (meta, date) => released(meta) >= Date.parse(date);
 
 // Se sube cada vez que cambia cómo se escribe el datapack: si en una versión
 // de Minecraft no cargaba, se vuelve a probar con la versión nueva de Bloque.
-const REVISION = 2;
+const REVISION = 3;
 
 function supported(meta) {
   const off = meta.datapackOff;
@@ -84,6 +86,49 @@ function zoneSelector(zone, extra = '') {
   return `@a[x=${Math.round(x)},y=-2048,z=${Math.round(z)},dx=${Math.round(dx)},dy=4096,dz=${Math.round(dz)}${allowed}${extra}]`;
 }
 
+// Cerrar el Nether o el End: quien entre (o ya esté ahí) vuelve al mundo normal.
+// Se prende y se apaga con un marcador, sin recargar nada. En creativo y
+// espectador se puede pasar igual (para que los admins lo arreglen).
+const DIMS = [
+  ['nether', 'minecraft:the_nether', 'El Nether está cerrado'],
+  ['end', 'minecraft:the_end', 'El End está cerrado'],
+];
+
+function dimensionTick() {
+  return ['execute in minecraft:overworld run tag @a[distance=0..,tag=bloque_sale] remove bloque_sale'].concat(DIMS.map(([key, dim]) => `execute if score #${key} bloque_dim matches 1 in ${dim} as @a[distance=0..,gamemode=!creative,gamemode=!spectator] run function bloque:cerrar_${key}`));
+}
+
+function dimensionFunctions(spawn) {
+  const x = Math.round((spawn && spawn.x) || 0);
+  const z = Math.round((spawn && spawn.z) || 0);
+  return Object.fromEntries(
+    DIMS.map(([key, dim, text]) => [
+      `cerrar_${key}`,
+      [
+        `# ${text} (lo arma Bloque: no editar a mano)`,
+        // Del Nether se vuelve al lugar que corresponde, como por un portal. Si
+        // ahí no hay dónde pararse (sigue acá en la vuelta siguiente), o es el
+        // End, al spawn del mundo.
+        `execute ${key === 'nether' ? 'if entity @s[tag=bloque_sale] ' : ''}in minecraft:overworld run spreadplayers ${x} ${z} 0 48 false @s`,
+        ...(key === 'nether' ? ['execute unless entity @s[tag=bloque_sale] at @s in minecraft:overworld run spreadplayers ~ ~ 0 12 false @s', 'tag @s add bloque_sale'] : []),
+        `title @s actionbar {"text":"${text}","color":"red"}`,
+      ].join('\n') + '\n',
+    ]),
+  );
+}
+
+function dimensionCommands(closed = {}) {
+  const score = (key) => `scoreboard players set #${key} bloque_dim ${closed[key] ? 1 : 0}`;
+  return [
+    'scoreboard objectives add bloque_dim dummy',
+    score('nether'),
+    score('end'),
+    // Desde la 1.21.9 el juego también puede apagar los portales al Nether.
+    `gamerule allowEnteringNetherUsingPortals ${!closed.nether}`,
+    `gamerule allow_entering_nether_using_portals ${!closed.nether}`,
+  ];
+}
+
 function tickFunction(zones) {
   const lines = ['# Zonas protegidas (lo arma Bloque: no editar a mano)', 'tag @a remove bloque_zona'];
   for (const zone of zones) lines.push(`execute as ${zoneSelector(zone)} run tag @s add bloque_zona`);
@@ -92,6 +137,7 @@ function tickFunction(zones) {
     'gamemode adventure @a[tag=bloque_zona,tag=bloque_protegido,gamemode=survival]',
     'gamemode survival @a[tag=bloque_protegido,tag=!bloque_zona,gamemode=adventure]',
     'tag @a[tag=bloque_protegido,tag=!bloque_zona] remove bloque_protegido',
+    ...dimensionTick(),
   );
   return `${lines.join('\n')}\n`;
 }
@@ -182,6 +228,7 @@ async function write(worldDir, meta) {
   await fs.promises.rm(root, { recursive: true, force: true });
   await writeJson(path.join(root, 'pack.mcmeta'), mcmeta(meta));
   const zones = (meta.zones || []).filter((z) => z && z.enabled !== false);
+  const extra = dimensionFunctions(await readSpawn(worldDir));
   // Desde la 1.21 las carpetas van en singular: se escriben las dos formas.
   for (const [fn, adv, tags] of [
     ['functions', 'advancements', 'functions'],
@@ -189,6 +236,7 @@ async function write(worldDir, meta) {
   ]) {
     await fs.promises.mkdir(path.join(root, 'data', NAME, fn), { recursive: true });
     await fs.promises.writeFile(path.join(root, 'data', NAME, fn, 'tick.mcfunction'), tickFunction(zones));
+    for (const [name, text] of Object.entries(extra)) await fs.promises.writeFile(path.join(root, 'data', NAME, fn, `${name}.mcfunction`), text);
     await writeJson(path.join(root, 'data', 'minecraft', 'tags', tags, 'tick.json'), { values: ['bloque:tick'] });
     await writeJson(path.join(root, 'data', NAME, adv, 'grupo', 'raiz.json'), rootJson(meta));
     for (const a of achievements(meta)) await writeJson(path.join(root, 'data', NAME, adv, 'grupo', `${a.key}.json`), advancementJson(meta, a));
@@ -216,4 +264,4 @@ async function playerAchievements(worldDir, uuid) {
   return { ours: [], vanilla: 0 };
 }
 
-module.exports = { REVISION, brokeStartup, remove, write, supported, achievements, playerAchievements, mcmeta, zoneSelector, tickFunction };
+module.exports = { dimensionCommands, dimensionFunctions, REVISION, brokeStartup, remove, write, supported, achievements, playerAchievements, mcmeta, zoneSelector, tickFunction };

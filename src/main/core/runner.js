@@ -7,10 +7,13 @@ const { ensureJava } = require('./java');
 const { downloadFile } = require('./download');
 const { JAR_FILE } = require('./servers');
 const { isPaperLike } = require('./versions');
+const { processIs } = require('./tunnel');
 
 const MAX_LOG_LINES = 2000;
 let quietCounter = 0;
-const STOP_TIMEOUT_MS = 30000;
+// Guardar un mundo grande puede tardar más de un minuto: cerrarlo a la fuerza
+// antes de que termine es perder lo último que hicieron los jugadores.
+const STOP_TIMEOUT_MS = 150000;
 
 // Parámetros de recolección de basura recomendados para servers de Minecraft
 // (los "flags de Aikar"), que evitan los tirones cada vez que Java libera memoria.
@@ -110,6 +113,46 @@ function portIsFree(port) {
   });
 }
 
+// Por qué se cayó, en palabras simples, según lo último que escribió.
+const CRASH_CAUSES = [
+  [/OutOfMemoryError|Terminating due to java\.lang\.OutOfMemory/i, 'se quedó sin memoria. Dale más RAM en Ajustes o sacá algún mod o plugin.'],
+  [/There is insufficient memory for the Java Runtime/i, 'la compu no tiene memoria libre. Cerrá programas o bajá la RAM del server.'],
+  [/FAILED TO BIND TO PORT|Address already in use/i, 'el puerto ya lo usa otro programa.'],
+  [/UnsupportedClassVersionError/i, 'un mod o plugin necesita una versión más nueva de Java.'],
+  [/Incompatible mods found|Mod resolution failed|Missing or unsupported mandatory dependencies|ModResolutionException/i, 'hay mods incompatibles o a los que les falta otro mod. Tocá "Revisar mods".'],
+  [/A single server tick took|server has stopped responding/i, 'se quedó trabado más de un minuto (pasa al volver del reposo o con un mod muy pesado).'],
+  [/No space left on device|not enough space on the disk/i, 'no queda espacio en el disco.'],
+  [/Failed to load (datapacks|registries)/i, 'un datapack no anda con esta versión de Minecraft.'],
+  [/session\.lock|already locked|is locked by another/i, 'el mundo está abierto en otro programa (¿quedó otro server prendido?).'],
+];
+
+function crashReason(lines) {
+  const text = lines.slice(-250).map((l) => l.text).join('\n');
+  const found = CRASH_CAUSES.find(([re]) => re.test(text));
+  return found ? found[1] : null;
+}
+
+// Si Bloque se cerró de golpe, el Java del server puede haber quedado prendido
+// solo: ocupa el puerto y el mundo, y no deja volver a prender. Se lo cierra
+// (guardando el mundo) antes de empezar.
+async function closeOrphan(dataDir) {
+  const file = path.join(dataDir, 'server.pid');
+  const data = await fs.promises.readFile(file, 'utf8').then(JSON.parse).catch(() => null);
+  if (!data || !data.pid) return false;
+  const alive = () => processIs(data.pid, /java/i);
+  const ours = await alive();
+  if (ours) {
+    try {
+      process.kill(data.pid); // En Mac y Linux, Java guarda el mundo antes de cerrarse.
+    } catch {
+      // Ya se cerró.
+    }
+    for (let i = 0; i < 90 && (await alive()); i++) await new Promise((r) => setTimeout(r, 1000));
+  }
+  await fs.promises.rm(file, { force: true });
+  return ours;
+}
+
 // Maneja el proceso del server que está prendido. Solo corre uno a la vez,
 // porque todos comparten el mismo puerto y el mismo túnel.
 class ServerRunner extends EventEmitter {
@@ -154,6 +197,7 @@ class ServerRunner extends EventEmitter {
       throw new Error(this.serverId === id ? 'Ese server ya está prendido.' : 'Ya hay otro server prendido. Apagalo primero.');
     }
     const meta = await this.store.get(id);
+    await closeOrphan(this.store.dataDir).catch(() => {});
     if (!meta.eulaAccepted) throw new Error('Primero hay que aceptar el EULA de Minecraft.');
     if (!(await portIsFree(meta.port))) {
       throw new Error(`El puerto ${meta.port} ya está en uso. ¿Hay otro server de Minecraft abierto en esta compu?`);
@@ -178,12 +222,16 @@ class ServerRunner extends EventEmitter {
         ...gcFlags(major, gc),
         ...extraJavaArgs(meta),
         ...(await log4jArgs(meta, dir)),
+        // Sin memoria, Java queda "vivo" pero roto: mejor que se cierre y Bloque lo reinicie.
+        '-XX:+ExitOnOutOfMemoryError',
         '-Dfile.encoding=UTF-8',
         ...launchArgs(meta),
       ];
       const javaNote = major !== meta.javaMajor || gc !== 'g1' ? `, Java ${major}${gc === 'zgc' ? ' con ZGC' : ''}` : '';
       this.pushLine(`Prendiendo ${meta.name} (${meta.type} ${meta.mcVersion}, ${meta.ramMb} MB de RAM${javaNote})...`, 'info');
-      this.proc = spawn(java, args, { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] });
+      this.proc = spawn(java, args, { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true });
+      this.crashReason = null;
+      if (this.proc.pid) fs.promises.writeFile(path.join(this.store.dataDir, 'server.pid'), JSON.stringify({ pid: this.proc.pid, id })).catch(() => {});
       // Si el server se cierra justo cuando se le manda un comando, escribir
       // falla con EPIPE: se ignora en vez de tirar abajo la app.
       this.proc.stdin.on('error', () => {});
@@ -224,9 +272,11 @@ class ServerRunner extends EventEmitter {
       this.proc = null;
       this.players.clear();
       this.quiet = [];
+      fs.promises.rm(path.join(this.store.dataDir, 'server.pid'), { force: true }).catch(() => {});
       const crashed = !stopRequested && code !== 0;
+      this.crashReason = crashed ? crashReason(this.lines) : null;
       this.pushLine(
-        crashed ? `El server se cerró solo (código ${code}). Revisá los mensajes de arriba.` : 'Server apagado.',
+        crashed ? `El server se cerró solo (código ${code})${this.crashReason ? `: ${this.crashReason}` : '. Revisá los mensajes de arriba.'}` : 'Server apagado.',
         crashed ? 'err' : 'info',
       );
       this.setStatus(crashed ? 'crashed' : 'stopped');
@@ -345,4 +395,4 @@ class ServerRunner extends EventEmitter {
   }
 }
 
-module.exports = { ServerRunner, launchArgs, parseChat, portIsFree, javaChoice, gcFlags, extraJavaArgs, log4jArgs };
+module.exports = { crashReason, closeOrphan, ServerRunner, launchArgs, parseChat, portIsFree, javaChoice, gcFlags, extraJavaArgs, log4jArgs };

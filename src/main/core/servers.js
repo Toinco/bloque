@@ -402,6 +402,29 @@ class ServerStore {
     return { meta, notes };
   }
 
+  // Hash del server instalado y el del último build publicado para la misma
+  // versión de Minecraft (los arreglos de Paper salen casi todos los días).
+  async buildStatus(id) {
+    const meta = await this.get(id);
+    if (!PAPER_FAMILY.has(meta.type)) return null;
+    const jar = await resolveServerJar(meta.type, meta.mcVersion);
+    const algo = jar.sha256 ? 'sha256' : jar.md5 ? 'md5' : null;
+    if (!algo) return null;
+    const hash = crypto.createHash(algo);
+    for await (const chunk of fs.createReadStream(path.join(this.dir(id), JAR_FILE))) hash.update(chunk);
+    return { jar, current: hash.digest('hex') === String(jar[algo]).toLowerCase() };
+  }
+
+  // Baja el último build sin cambiar la versión de Minecraft ni tocar el mundo.
+  async updateBuild(id, onProgress = () => {}) {
+    const status = await this.buildStatus(id);
+    if (!status) throw new Error('Esto es para servers Paper, Purpur o Folia.');
+    if (status.current) return { updated: false };
+    const { jar } = status;
+    await downloadFile(jar.url, path.join(this.dir(id), JAR_FILE), { sha256: jar.sha256, md5: jar.md5, onProgress: (received, total) => onProgress({ step: 'jar', received, total }) });
+    return { updated: true };
+  }
+
   async properties(id) {
     return readProperties(path.join(this.dir(id), 'server.properties'));
   }

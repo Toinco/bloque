@@ -2729,3 +2729,36 @@ textarea {
 .add-result .bad {
   color: #ffb2a6;
 }
+
+/* Foto recién subida por un amigo */
+.photo-pop {
+  position: fixed;
+  right: 18px;
+  bottom: 18px;
+  z-index: 60;
+  width: 300px;
+  padding: 0;
+  border: 2px solid var(--line);
+  border-radius: 10px;
+  overflow: hidden;
+  background: var(--bg-2);
+  color: var(--text);
+  cursor: pointer;
+  text-align: left;
+}
+
+.photo-pop[hidden] {
+  display: none;
+}
+
+.photo-pop img {
+  display: block;
+  width: 100%;
+  max-height: 200px;
+  object-fit: cover;
+}
+
+.photo-pop span {
+  display: block;
+  padding: 8px 12px;
+}

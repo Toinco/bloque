@@ -1,3 +1,5 @@
+const fs = require('fs');
+const path = require('path');
 const { isProxy } = require('./core/versions');
 const { worldFolders } = require('./core/backups');
 const { playerStats } = require('./core/stats');
@@ -110,6 +112,18 @@ function createFeatures(ctx) {
 
   // ---------- Antes de prender ----------
 
+  // El server se cierra solo si cree que estuvo "trabado" un minuto, y eso es lo
+  // que ve cuando la compu vuelve del reposo. Se le da más margen. Además, Paper
+  // intenta reiniciarse con un start.sh que no existe: de eso se ocupa Bloque.
+  async function relaxWatchdog(dir, meta, props) {
+    if (props['max-tick-time'] === '60000') await store.setProps(meta.id, { 'max-tick-time': 300000 });
+    const file = path.join(dir, 'spigot.yml');
+    const text = await fs.promises.readFile(file, 'utf8').catch(() => null);
+    if (text === null) return;
+    const next = text.replace(/^(\s+timeout-time:) 60\s*$/m, '$1 300').replace(/^(\s+restart-on-crash:) true\s*$/m, '$1 false');
+    if (next !== text) await fs.promises.writeFile(file, next);
+  }
+
   async function beforeStart(meta) {
     lastServerId = meta.id;
     await ipc.stopSleeper();
@@ -119,6 +133,10 @@ function createFeatures(ctx) {
       return { trial: null, notes: [`Red: ${pool.state().length} servers prendidos detrás de Velocity.`] };
     }
     const dir = store.dir(meta.id);
+    // El puerto es de cada compu: el que viaja en un compartido puede ser otro.
+    const props = await store.properties(meta.id);
+    if (props['server-port'] !== String(meta.port)) await store.setProps(meta.id, { 'server-port': meta.port });
+    await relaxWatchdog(dir, meta, props).catch(() => {});
     // Datapack propio (zonas y logros) y plugin del chat. Se relee el server
     // por si recién se marcó que el datapack no anda (reinicio tras una caída).
     const fresh = await store.get(meta.id).catch(() => meta);

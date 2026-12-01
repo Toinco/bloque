@@ -22,8 +22,10 @@ const { EVENTS: PARTY_EVENTS } = require('./core/party');
 const { Sleeper, wakeOnLan } = require('./core/sleeper');
 const network = require('./core/network');
 const modcheck = require('./core/modcheck');
-const { syncFromShared, extrasSupported, SHADERS } = require('./core/client');
+const { syncFromShared, extrasSupported, SHADERS, companionList, readGroupExtras } = require('./core/client');
 const mcupdates = require('./core/mcupdates');
+const photowire = require('./core/photowire');
+const applog = require('./core/applog');
 const tailscale = require('./core/tailscale');
 const transfer = require('./core/transfer');
 const { cloudRoots } = require('./core/shared');
@@ -45,7 +47,6 @@ module.exports = function featuresIpc(deps) {
   let waking = false;
   let mcUpdate = null;
   let lastMcCheck = 0;
-  let lastPhotos = 0;
   let lastAchievements = 0;
   const photosSince = new Map();
   const notified = new Set();
@@ -151,8 +152,7 @@ module.exports = function featuresIpc(deps) {
       sleeperId = meta.id;
       // El túnel queda prendido para que la dirección responda.
       if (tunnel.state().linked || (meta.shared && (await shared.tunnelSecret(meta)))) {
-        const sharedSecret = meta.shared ? await shared.tunnelSecret(meta) : null;
-        tunnel.start(meta.port, undefined, { sharedSecret }).catch(() => {});
+        ctx.startTunnel(meta, meta.shared ? await shared.tunnelSecret(meta) : null).catch(() => {});
       }
       ctx.send('sleeper:state', { serverId: meta.id, sleeping: true });
     } catch {
@@ -305,6 +305,127 @@ module.exports = function featuresIpc(deps) {
     }
   }
 
+  // ---------- Fotos al instante ----------
+
+  const photoListeners = new Map(); // id → PhotoListener
+  const photoQueue = [];
+  let photoBusy = false;
+  let photoTimer = null;
+
+  // Cada 3 segundos mira si hay capturas nuevas (F2) y las manda a todos.
+  async function photoTick() {
+    if (photoBusy || !settings.get().collectPhotos) return;
+    photoBusy = true;
+    try {
+      for (const meta of await store.list().catch(() => [])) {
+        if (isProxy(meta)) continue;
+        if (!photosSince.has(meta.id)) photosSince.set(meta.id, Date.now() - 7 * 24 * 3600 * 1000);
+        // Las de la carpeta común del juego cuentan solo si el server está
+        // prendido (acá o en la compu de un amigo), y desde ese momento.
+        const status = ctx.sharedStatuses()[meta.id];
+        const startedAt = ctx.isRunning(meta.id) ? runner.state().startedAt : status && status.host ? status.startedAt : null;
+        const added = await community.collectPhotos(meta, { since: photosSince.get(meta.id), defaultSince: startedAt ? Date.parse(startedAt) : null }).catch(() => []);
+        if (added.length) await announcePhotos(meta, added);
+      }
+    } finally {
+      photoBusy = false;
+    }
+  }
+
+  async function lightCopy(file) {
+    const image = nativeImage.createFromPath(file);
+    if (image.isEmpty()) return null;
+    const { width } = image.getSize();
+    return (width > 1600 ? image.resize({ width: 1600, quality: 'good' }) : image).toJPEG(80);
+  }
+
+  // Foto nueva de esta compu: a la galería, a los Bloque de los amigos, al chat
+  // del juego y a Discord.
+  async function announcePhotos(meta, files) {
+    ctx.send('group:photos', { serverId: meta.id, added: files.length });
+    const me = await shared.me();
+    const by = short(me.name);
+    // Solo las de recién: al abrir Bloque puede haber viejas sin juntar.
+    const fresh = [];
+    for (const file of files) {
+      const stat = await fs.promises.stat(file).catch(() => null);
+      if (stat && Date.now() - stat.mtimeMs < 10 * 60 * 1000) fresh.push(file);
+    }
+    for (const file of fresh.slice(-8)) {
+      const jpeg = await lightCopy(file).catch(() => null);
+      if (!jpeg) continue;
+      if (meta.shared && settings.get().instantPhotos) {
+        photowire.send(meta.shared.sharedId, { name: path.basename(file), by, machineId: me.id, at: new Date().toISOString() }, jpeg).catch((err) => applog.log('fotos', err.message));
+      }
+      discordPhoto(meta, by, jpeg).catch(() => {});
+    }
+    if (fresh.length) tellPhoto(meta, by, fresh.length);
+  }
+
+  function tellPhoto(meta, by, count = 1) {
+    if (!ctx.isRunning(meta.id) || runner.state().status !== 'running') return;
+    tellraw(meta, '@a', [{ text: `[Fotos] ${by} subió ${count === 1 ? 'una foto' : `${count} fotos`}. Se ${count === 1 ? 've' : 'ven'} en Bloque → Grupo.`, color: 'light_purple' }]);
+  }
+
+  async function discordPhoto(meta, by, jpeg) {
+    const url = meta.discordWebhook;
+    if (!url || !/^https:\/\/(discord|discordapp)\.com\/api\/webhooks\//.test(url)) return;
+    const form = new FormData();
+    form.append('payload_json', JSON.stringify({ username: 'Bloque', content: `📸 **${escapeMarkdown(by)}** subió una foto.`, allowed_mentions: { parse: [] } }));
+    form.append('files[0]', new Blob([jpeg], { type: 'image/jpeg' }), 'foto.jpg');
+    await fetch(url, { method: 'POST', body: form, signal: AbortSignal.timeout(30000) });
+  }
+
+  function refreshPhotoListeners(servers) {
+    const on = settings.get().instantPhotos;
+    const wanted = new Set(on ? servers.filter((m) => m.shared && m.shared.sharedId).map((m) => m.id) : []);
+    for (const [id, listener] of photoListeners) {
+      if (wanted.has(id)) continue;
+      listener.stop();
+      photoListeners.delete(id);
+    }
+    for (const meta of servers) {
+      if (!wanted.has(meta.id) || photoListeners.has(meta.id)) continue;
+      const listener = new photowire.PhotoListener(meta.shared.sharedId);
+      listener.on('photo', (photo) => {
+        photoQueue.push([meta.id, photo]);
+        drainPhotos().catch(() => {});
+      });
+      listener.start();
+      photoListeners.set(meta.id, listener);
+    }
+  }
+
+  let draining = false;
+  async function drainPhotos() {
+    if (draining) return;
+    draining = true;
+    try {
+      while (photoQueue.length) {
+        const [id, photo] = photoQueue.shift();
+        const me = await shared.me();
+        if (photo.header.machineId === me.id) continue;
+        const meta = await store.get(id).catch(() => null);
+        const file = meta && (await community.saveInstant(meta, photo).catch(() => null));
+        if (!file) continue;
+        const recent = Date.now() - Date.parse(photo.header.at) < 5 * 60 * 1000;
+        ctx.send('group:photos', { serverId: id, added: 1, by: photo.header.by, thumb: recent ? await thumbnail(file, 640).catch(() => null) : null, name: path.basename(file) });
+        if (recent) {
+          ctx.notify(`${photo.header.by} subió una foto`, `${meta.name}: abrí Bloque → Grupo para verla.`);
+          tellPhoto(meta, photo.header.by);
+        }
+      }
+    } finally {
+      draining = false;
+    }
+  }
+
+  function stopPhotos() {
+    clearInterval(photoTimer);
+    for (const l of photoListeners.values()) l.stop();
+    photoListeners.clear();
+  }
+
   // Cada 20 segundos (junto con el repaso de los compartidos).
   async function slowTick() {
     const servers = await store.list().catch(() => []);
@@ -344,6 +465,17 @@ module.exports = function featuresIpc(deps) {
         } else if (result && result.needsFullPrepare && !notified.has(`prepare:${meta.id}:${meta.mcVersion}`)) {
           notified.add(`prepare:${meta.id}:${meta.mcVersion}`);
           ctx.notify(`${meta.name} cambió de versión`, 'Abrí Bloque y tocá "Preparar mi Minecraft" para seguir entrando.');
+        }
+      }
+
+      // El grupo recomienda shaders o mods nuevos para el juego de cada uno.
+      if (meta.shared) {
+        const group = await readGroupExtras(meta.shared.folder);
+        const key = group && `extras:${meta.id}:${group.hash}`;
+        if (group && group.machineId !== me.id && meta.groupExtrasSeen !== group.hash && !notified.has(key)) {
+          notified.add(key);
+          await store.setFlags(meta.id, { groupExtrasSeen: group.hash });
+          ctx.notify(`${group.by} eligió los extras del grupo`, `${meta.name}: ${group.text}. Tocá "Preparar mi Minecraft" para tenerlos.`);
         }
       }
 
@@ -388,16 +520,7 @@ module.exports = function featuresIpc(deps) {
       }
     }
 
-    // Fotos del juego a la galería (cada minuto).
-    if (settings.get().collectPhotos && Date.now() - lastPhotos > 60000) {
-      lastPhotos = Date.now();
-      for (const meta of servers) {
-        if (isProxy(meta)) continue;
-        if (!photosSince.has(meta.id)) photosSince.set(meta.id, Date.now() - 7 * 24 * 3600 * 1000);
-        const added = await community.collectPhotos(meta, { since: photosSince.get(meta.id), alsoDefault: ctx.isRunning(meta.id) }).catch(() => 0);
-        if (added) ctx.send('group:photos', { serverId: meta.id, added });
-      }
-    }
+    refreshPhotoListeners(servers);
 
     // Versión nueva de Minecraft (cada 6 horas).
     if (Date.now() - lastMcCheck > MC_CHECK_MS) {
@@ -793,6 +916,18 @@ module.exports = function featuresIpc(deps) {
     });
     handle('group:removeEvent', async (id, eventId) => community.removeEvent(await store.get(id), eventId));
     handle('group:photos', async (id) => community.photos(await store.get(id), { thumb: (file) => thumbnail(file) }));
+    handle('group:addPhotos', async (id, paths) => {
+      let files = Array.isArray(paths) ? paths.filter((p) => typeof p === 'string' && path.isAbsolute(p)) : null;
+      if (!files) {
+        const result = await dialog.showOpenDialog(window(), { title: 'Elegí las fotos', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Fotos', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] });
+        if (result.canceled || !result.filePaths.length) return null;
+        files = result.filePaths;
+      }
+      const meta = await store.get(id);
+      const added = await community.addPhotos(meta, files.slice(0, 20));
+      await announcePhotos(meta, added);
+      return added.length;
+    });
     handle('group:openPhoto', async (id, name) => {
       const error = await shell.openPath(community.photoPath(await store.get(id), name));
       if (error) throw new Error(error);
@@ -1025,7 +1160,9 @@ module.exports = function featuresIpc(deps) {
     });
     handle('client:extras', async (id) => {
       const meta = await store.get(id);
-      return { supported: extrasSupported(meta), shaders: SHADERS };
+      const group = meta.shared ? await readGroupExtras(meta.shared.folder) : null;
+      const companions = await companionList(store.dir(id), meta).catch(() => []);
+      return { supported: extrasSupported(meta), shaders: SHADERS, companions, group, shared: Boolean(meta.shared) };
     });
 
     // Versiones nuevas de Minecraft.
@@ -1089,6 +1226,7 @@ module.exports = function featuresIpc(deps) {
   }
 
   async function shutdown() {
+    stopPhotos();
     for (const bot of bots.values()) bot.stop();
     for (const c of controls.values()) c.stop();
     await stopSleeper();
@@ -1098,6 +1236,7 @@ module.exports = function featuresIpc(deps) {
   }
 
   async function startup() {
+    photoTimer = setInterval(() => photoTick().catch(() => {}), 3000);
     if (settings.get().webPanel) {
       await web.start(settings.get().webPort).catch((err) => {
         web.error = err.message;

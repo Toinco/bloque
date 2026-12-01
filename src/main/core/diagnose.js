@@ -82,6 +82,24 @@ async function diagnose({ store, runner, tunnel, shared, id }) {
   if (!launchOk) add('bad', 'Archivos del server', 'Falta el archivo para arrancar el server. Si es compartido, esperá a que se sincronice; si no, cambiá la versión (en Mundo) para que se vuelva a bajar.');
   else add('ok', 'Archivos del server', 'Están todos.');
 
+  // Arreglos nuevos de Paper
+  if (net && isPaperLike(meta) && launchOk) {
+    const build = await store.buildStatus(id).catch(() => null);
+    if (build && !build.current) {
+      add('warn', 'Versión de Paper', `Hay un build más nuevo de ${meta.type} para la ${meta.mcVersion}, con errores corregidos. No cambia la versión de Minecraft ni el mundo.${running ? ' Apagá el server para actualizarlo.' : ''}`, running ? null : { kind: 'update-build', label: 'Actualizar Paper' });
+    } else if (build) add('ok', 'Versión de Paper', 'Tiene el último build.');
+  }
+
+  // Reposo
+  if (process.platform === 'darwin') {
+    try {
+      const { stdout } = await execFileAsync('pmset', ['-g', 'batt'], { timeout: 5000 });
+      if (/Battery Power/.test(stdout)) add('warn', 'Batería', 'La Mac está a batería: enchufala para hostear. Y no cierres la tapa: cerrada se duerme siempre y se cortan todos.');
+    } catch {
+      // Sin datos de batería.
+    }
+  }
+
   // Puerto
   if (running) {
     add('ok', 'Puerto', `El server está escuchando en el puerto ${meta.port}.`);

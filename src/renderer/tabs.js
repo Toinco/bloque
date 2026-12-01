@@ -235,6 +235,11 @@ function fillWorldSettings() {
   $('w-weather').checked = rules.doWeatherCycle !== false;
   $('w-griefing').checked = rules.mobGriefing !== false;
   $('w-phantoms').checked = rules.doInsomnia !== false;
+  $('w-locator').checked = rules.locatorBar !== false;
+  $('w-locator-row').hidden = !s.hasLocatorBar;
+  $('w-nether-closed').checked = s.closedDims.nether;
+  $('w-end-closed').checked = s.closedDims.end;
+  for (const row of document.querySelectorAll('.w-dims')) row.hidden = !s.canCloseDims;
   $('w-seed').disabled = s.worldExists;
   $('w-seed').title = s.worldExists ? 'La semilla solo sirve para mundos nuevos. Creá un mundo nuevo abajo para usar otra.' : '';
   $('world-saved').textContent = '';
@@ -345,7 +350,9 @@ function worldPatch() {
       doWeatherCycle: $('w-weather').checked,
       mobGriefing: $('w-griefing').checked,
       doInsomnia: $('w-phantoms').checked,
+      ...($('w-locator-row').hidden ? {} : { locatorBar: $('w-locator').checked }),
     },
+    closedDims: { nether: $('w-nether-closed').checked, end: $('w-end-closed').checked },
   };
 }
 
@@ -1137,7 +1144,11 @@ function renderShareCard(server) {
   $('share-off').hidden = Boolean(server.shared);
   $('share-on').hidden = !server.shared;
   if (server.shared) {
-    $('share-folder').textContent = `Carpeta compartida: ${server.shared.folder}`;
+    const status = sharedStatus(server);
+    $('share-direct').hidden = Boolean(server.shared.p2p);
+    renderShareLive(server);
+    if (server.shared.p2p) $('share-folder').textContent = 'Se comparte directo entre las compus del grupo, sin Drive. Para pasarse cambios, dos compus tienen que coincidir un rato con Bloque abierto.';
+    else $('share-folder').textContent = `Carpeta compartida: ${server.shared.folder}${status && status.available && status.inCloud === false ? ' — Ojo: esta carpeta no parece estar dentro de Google Drive, Dropbox, OneDrive ni iCloud Drive. Si es así, a tus amigos no les llega nada (ni el server, ni las fotos, ni los extras).' : ''}`;
   } else {
     const linked = state.tunnel.linked;
     $('share-tunnel').disabled = !linked;
@@ -1179,6 +1190,31 @@ async function saveAutomation() {
   $('automation-saved').textContent = 'Guardado.';
 }
 
+// Con quién está conectado el grupo y cuánto le falta a cada uno.
+function renderShareLive(server) {
+  const p = $('share-live');
+  const live = server.shared && server.shared.p2p && state.p2p && state.p2p.groups[server.shared.sharedId];
+  p.hidden = !live;
+  if (!live) return;
+  if (live.need) p.textContent = `Bajando lo último: ${live.percent}%`;
+  else if (!live.devices.length) p.textContent = 'Nadie más del grupo tiene Bloque abierto ahora.';
+  else p.textContent = `Conectados: ${live.devices.map((d) => `${shortName(d.name)} ${d.percent >= 100 ? '(al día)' : `(${d.percent}%)`}${d.relay ? ' por intermediario' : ''}`).join(', ')}`;
+}
+
+async function moveToDirect() {
+  const server = selected();
+  if (!server) return;
+  const ok = await confirmDialog({ title: 'Sacar Drive', text: 'Bloque copia el grupo a su propia carpeta y desde ahora lo pasa directo entre las compus. La carpeta de antes queda como está, por si la querés borrar después. Tus amigos se suman con un código nuevo.', okLabel: 'Pasar a directo', tone: 'green' });
+  if (!ok) return;
+  const result = await withBusy('Pasando a directo…', () => api.call('shared:shareDirect', server.id, {}));
+  if (!result) return;
+  await reloadServers();
+  state.shared = (await run(() => api.call('shared:statuses'))) || state.shared;
+  fillSettings(selected());
+  render();
+  openInvite();
+}
+
 async function shareServer() {
   const server = selected();
   if (!server) return;
@@ -1187,17 +1223,8 @@ async function shareServer() {
     return;
   }
   const includeTunnel = $('share-tunnel').checked;
-  const ok = await confirmDialog({
-    title: 'Compartir el server',
-    text:
-      'Elegí una carpeta vacía dentro de Google Drive, Dropbox, OneDrive o iCloud Drive. La app copia ahí el server. ' +
-      'Después compartí esa carpeta con tus amigos desde Google Drive (o la app que uses) y pasales el código de invitación.',
-    okLabel: 'Elegir carpeta',
-    tone: 'green',
-  });
-  if (!ok) return;
-  busy('Copiando el server a la carpeta compartida…');
-  const result = await run(() => api.call('shared:share', server.id, { includeTunnel }));
+  busy('Preparando el server para compartir…');
+  const result = await run(() => api.call('shared:shareDirect', server.id, { includeTunnel }));
   busy(null);
   if (!result) return;
   await reloadServers();
@@ -1375,4 +1402,5 @@ function bindTabEvents() {
   $('open-folder').addEventListener('click', () => run(() => api.call('servers:openFolder', state.selectedId)));
   $('delete-server').addEventListener('click', deleteServer);
   $('unlink-tunnel').addEventListener('click', unlinkTunnel);
+  $('share-direct').addEventListener('click', moveToDirect);
 }

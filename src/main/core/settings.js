@@ -36,6 +36,10 @@ const DEFAULTS = {
   acceptHandoff: true,
   // Juntar las capturas del juego en la galería del grupo.
   collectPhotos: true,
+  // Las fotos del grupo llegan al instante (cifradas, por ntfy.sh).
+  instantPhotos: true,
+  // La compu no se duerme sola mientras el server está prendido.
+  keepAwake: true,
   // Server que se despierta solo cuando alguien intenta entrar (en esta compu).
   // Uno solo, porque todos usan el mismo puerto.
   wakeServer: '',

@@ -100,7 +100,7 @@ function renderSidebar() {
   const t = state.tunnel;
   const dot = $('tunnel-dot');
   dot.className = `dot${t.status === 'online' ? ' on' : t.status === 'starting' || t.status === 'linking' ? ' busy' : t.status === 'error' ? ' bad' : ''}`;
-  $('tunnel-summary').textContent = !t.linked
+  $('tunnel-summary').textContent = !t.linked && t.mode === 'playit' && t.status === 'off'
     ? 'Túnel sin conectar'
     : t.status === 'online'
       ? 'Túnel activo'
@@ -212,11 +212,14 @@ function renderStats(server, { running, elsewhere }) {
 
   const t = state.tunnel;
   const sharedTunnel = Boolean(shared && shared.hasTunnel);
-  if (!t.linked && !sharedTunnel) setStat('stat-tunnel', 'Sin conectar', 'Conectalo abajo', 'bad');
-  else if (running && t.status === 'online') setStat('stat-tunnel', 'Activo', sharedTunnel ? 'Túnel compartido' : 'playit.gg', 'good');
+  const connMode = running ? t.mode || 'playit' : connectionOf(server).mode;
+  const connName = connMode === 'playit' && sharedTunnel ? 'Túnel compartido' : CONNECTIONS[connMode].short;
+  if (connMode === 'playit' && !t.linked && !sharedTunnel) setStat('stat-tunnel', 'Sin conectar', 'Conectalo abajo', 'bad');
+  else if (running && t.status === 'online') setStat('stat-tunnel', 'Activo', connName, 'good');
+  else if (running && t.reconnecting) setStat('stat-tunnel', 'Reconectando', 'Solo, un momento…', 'mid');
   else if (running && t.status === 'starting') setStat('stat-tunnel', 'Conectando', 'Un momento…', 'mid');
   else if (t.status === 'error' && running) setStat('stat-tunnel', 'Con problemas', 'Mirá abajo', 'bad');
-  else setStat('stat-tunnel', 'Listo', sharedTunnel ? 'Túnel compartido' : 'Se activa al prender');
+  else setStat('stat-tunnel', 'Listo', connMode === 'playit' && !sharedTunnel ? 'Se activa al prender' : connName);
 
   const c = state.check;
   if (running && c.status === 'ok') {
@@ -278,13 +281,15 @@ function addressFor(server, running) {
   if (running) {
     return {
       address: t.address,
-      port: t.publicPort,
+      port: t.alias ? null : t.publicPort,
       live: t.status === 'online' && Boolean(t.address),
       sharedTunnel,
       bedrock: t.bedrockAddress ? `${t.bedrockAddress}:${t.bedrockPort}` : null,
     };
   }
-  if (sharedTunnel) return { address: shared.address, port: null, live: hostedElsewhere(server), sharedTunnel, bedrock: shared.bedrockAddress };
+  const own = idleAddress(server);
+  if (own !== undefined && !hostedElsewhere(server)) return { address: own, port: null, live: false, sharedTunnel, bedrock: null };
+  if (sharedTunnel || hostedElsewhere(server)) return { address: shared.address, port: null, live: hostedElsewhere(server), sharedTunnel, bedrock: shared.bedrockAddress };
   return { address: t.address, port: t.publicPort, live: false, sharedTunnel, bedrock: null };
 }
 
@@ -292,7 +297,9 @@ function renderAddress(server, running) {
   const t = state.tunnel;
   const linking = t.status === 'linking';
   const info = addressFor(server, running);
-  const needsLink = !t.linked && !info.sharedTunnel;
+  const mode = running ? t.mode || 'playit' : connectionOf(server).mode;
+  const needsLink = mode === 'playit' && !t.linked && !info.sharedTunnel;
+  renderVoice(running);
   $('address-unlinked').hidden = !needsLink || linking;
   $('address-linking').hidden = !linking;
   $('address-ready').hidden = needsLink || linking;
@@ -301,6 +308,7 @@ function renderAddress(server, running) {
   const showError = Boolean(t.error) && (running || needsLink);
   error.hidden = !showError;
   error.textContent = showError ? t.error : '';
+  $('open-playit').hidden = mode !== 'playit';
   $('tunnel-help').hidden = !(running && ((t.error && t.status === 'error') || (t.status === 'online' && state.check.status === 'failed')));
 
   if (!needsLink && !linking) {
@@ -326,11 +334,11 @@ function renderAddress(server, running) {
           : 'Tus amigos van a poder entrar cuando el server esté prendido.';
       }
     } else if (!info.live) {
-      message = t.status === 'starting' ? 'Conectando el túnel…' : '';
+      message = t.status === 'starting' ? (mode === 'playit' ? 'Conectando el túnel…' : 'Conectando…') : '';
     } else if (c.status === 'checking' || c.status === 'idle') {
-      message = 'Activando el túnel y comprobando que se pueda entrar desde internet. Tarda cerca de medio minuto…';
+      message = mode === 'playit' ? 'Activando el túnel y comprobando que se pueda entrar desde internet. Tarda cerca de medio minuto…' : 'Comprobando que se pueda entrar. Puede tardar un minuto…';
     } else if (c.status === 'ok') {
-      message = '✓ Se puede entrar desde internet.';
+      message = mode === 'tailscale' ? '✓ Se puede entrar desde tu red de Tailscale.' : '✓ Se puede entrar desde internet.';
       tone = 'ok';
     } else if (c.status === 'unsure') {
       message = `La dirección responde (${c.ms} ms), pero no pude confirmar que sea este server.`;
@@ -921,6 +929,7 @@ const PROGRESS_LABELS = {
   java: 'Descargando Java',
   install: 'Instalando el cargador de mods (puede tardar un par de minutos)…',
   tunnel: 'Descargando el túnel',
+  p2p: 'Descargando la herramienta para compartir',
   template: 'Aplicando la plantilla…',
   modpack: 'Descargando el modpack',
   'modpack-mods': 'Descargando los mods del modpack',
@@ -929,7 +938,7 @@ const PROGRESS_LABELS = {
   'client-profile': 'Preparando tu Minecraft…',
   'client-loader': 'Instalando el cargador de mods en tu juego (puede tardar)…',
   'client-mods': 'Copiando los mods…',
-  'client-extras': 'Bajando Sodium, Iris y shaders…',
+  'client-extras': 'Bajando los mods y shaders de tu juego…',
   'seed-jar': 'Bajando Minecraft para la vista previa…',
   'seed-start': 'Prendiendo un server de prueba…',
   'seed-generate': 'Generando el terreno',

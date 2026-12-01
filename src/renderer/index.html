@@ -47,6 +47,13 @@
     </aside>
 
     <main class="main">
+      <div id="joining" class="banner" hidden>
+        <span class="banner-icon" aria-hidden="true">⇄</span>
+        <span id="joining-text"></span>
+        <span class="spacer"></span>
+        <button id="joining-cancel" class="btn btn-ghost">Cancelar</button>
+      </div>
+
       <section id="empty" class="empty" hidden>
         <div id="empty-blocks" class="empty-blocks" aria-hidden="true"></div>
         <h1 class="pixel-title">Armá tu server</h1>
@@ -114,7 +121,10 @@
               El túnel deja entrar a tus amigos por internet sin abrir puertos en el router y sin mostrar tu IP. Se conecta
               una sola vez con una cuenta gratis de playit.gg.
             </p>
-            <button id="link-tunnel" class="mc-btn mc-green">Conectar túnel</button>
+            <div class="row">
+              <button id="link-tunnel" class="mc-btn mc-green">Conectar túnel</button>
+              <button id="conn-open-unlinked" class="btn btn-ghost">Usar otra forma (sin túnel)</button>
+            </div>
           </div>
           <div id="address-linking" hidden>
             <h2>Aprobá la conexión en el navegador</h2>
@@ -131,6 +141,7 @@
             <div class="address-row">
               <code id="address-text" class="address-text"></code>
               <button id="copy-address" class="mc-btn mc-stone">Copiar</button>
+              <button id="conn-open" class="btn btn-ghost" title="Cambiar la dirección, sacar el túnel o usar tu propio nombre">Cambiar</button>
             </div>
             <div id="bedrock-row" class="bedrock-row" hidden>
               <span class="address-label">Celular y consola (Bedrock)</span>
@@ -138,6 +149,7 @@
               <button id="copy-bedrock" class="btn btn-ghost">Copiar</button>
             </div>
             <p id="address-check" class="check"></p>
+            <p id="voice-text" class="check" hidden></p>
             <div id="tailscale-row" class="bedrock-row" hidden>
               <span class="address-label">Si playit falla (Tailscale)</span>
               <code id="tailscale-text" class="bedrock-text"></code>
@@ -311,9 +323,9 @@
             <button id="party-stop" class="btn btn-danger self-start" hidden>Terminar el evento</button>
           </div>
 
-          <div class="card panel">
-            <div class="section-head"><strong>Fotos del grupo</strong><button id="photos-folder" class="btn btn-ghost">Abrir carpeta</button></div>
-            <p class="muted small">Las capturas que sacan con F2 en el perfil de "Preparar mi Minecraft" (y las que sacás vos mientras el server está prendido) se guardan solas acá. En los servers compartidos, las ven todos.</p>
+          <div id="photos-card" class="card panel">
+            <div class="section-head"><strong>Fotos del grupo</strong><span class="row"><button id="photos-add" class="btn">Subir fotos</button><button id="photos-folder" class="btn btn-ghost">Abrir carpeta</button></span></div>
+            <p class="muted small">Las capturas que sacan con F2 mientras el server está prendido aparecen solas acá, y también las que subas o arrastres. En los servers compartidos les llegan al instante a todos los que tengan Bloque abierto (viajan cifradas).</p>
             <div id="photos-grid" class="photos-grid"></div>
           </div>
 
@@ -398,6 +410,9 @@
               <label class="check-row"><input id="w-weather" type="checkbox" /> Cambia el clima</label>
               <label class="check-row"><input id="w-griefing" type="checkbox" /> Los creepers rompen bloques</label>
               <label class="check-row"><input id="w-phantoms" type="checkbox" /> Aparecen phantoms si no dormís</label>
+              <label id="w-locator-row" class="check-row"><input id="w-locator" type="checkbox" /> Barra que muestra dónde está cada jugador (arriba de la experiencia)</label>
+              <label class="check-row w-dims"><input id="w-nether-closed" type="checkbox" /> Nether cerrado</label>
+              <label class="check-row w-dims"><input id="w-end-closed" type="checkbox" /> End cerrado</label>
             </div>
             <div class="row">
               <button id="world-save" class="mc-btn mc-green">Guardar ajustes</button>
@@ -802,8 +817,8 @@
             <div id="share-off" class="panel">
               <p class="muted small">
                 Compartí este server con tus amigos para que cualquiera lo pueda prender desde su compu, con el mismo mundo.
-                El server se guarda en una carpeta de Google Drive, Dropbox, OneDrive o iCloud Drive que compartís con ellos
-                desde esa app. Ellos instalan Bloque y se unen con un código.
+                Va directo de una compu a otra, cifrado: sin Google Drive, sin cuentas y gratis. Ellos instalan Bloque y pegan
+                un código. La primera vez baja una herramienta de 14 MB (Syncthing).
               </p>
               <label class="switch-row compact">
                 <span class="switch"><input id="share-tunnel" type="checkbox" checked /><span class="knob"></span></span>
@@ -812,7 +827,7 @@
                   <span id="share-tunnel-hint" class="muted small block"></span>
                 </span>
               </label>
-              <button id="share-server" class="mc-btn mc-green self-start">Compartir este server…</button>
+              <button id="share-server" class="mc-btn mc-green self-start">Compartir este server</button>
             </div>
             <div id="share-on" class="panel" hidden>
               <p id="share-folder" class="muted small"></p>
@@ -820,6 +835,8 @@
                 Al prenderlo, la app trae solo lo que cambió del mundo. Al apagarlo, sube solo lo que cambió. Borrarlo acá solo lo saca de esta
                 compu: la carpeta compartida no se toca.
               </p>
+              <p id="share-live" class="small" hidden></p>
+              <button id="share-direct" class="mc-btn mc-green self-start" hidden>Pasar a directo (sacar Drive)</button>
               <button id="share-invite" class="btn self-start">Invitar con un código</button>
               <button id="share-relocate" class="btn btn-ghost self-start" hidden>Buscar la carpeta en esta compu</button>
             </div>
@@ -916,15 +933,15 @@
       <form id="join-form" class="dialog dialog-narrow" role="dialog" aria-modal="true">
         <h2 class="pixel-title">Unirme a un server</h2>
         <p class="muted">
-          Primero aceptá la carpeta que te compartieron en Google Drive, Dropbox, OneDrive o iCloud, y esperá a que aparezca en tu
-          compu. Después escribí el código que te pasaron.
+          Pegá el código que te pasaron (empieza con BLOQUE-). El server se baja directo de la compu de tu amigo: los dos tienen que
+          tener Bloque abierto hasta que termine.
         </p>
-        <input id="join-code" class="code-input" type="text" maxlength="11" placeholder="7F3A9-1C2B4" autocomplete="off" spellcheck="false" />
+        <input id="join-code" class="code-input" type="text" maxlength="300" placeholder="BLOQUE-…" autocomplete="off" spellcheck="false" />
         <p id="join-error" class="error-text" hidden></p>
-        <button id="join-folder" type="button" class="btn btn-ghost self-start">No tengo código: elegir la carpeta a mano…</button>
+        <button id="join-folder" type="button" class="btn btn-ghost self-start">Es de una carpeta de la nube: elegirla a mano…</button>
         <div class="dialog-actions">
           <button id="join-cancel" type="button" class="btn btn-ghost">Cancelar</button>
-          <button id="join-submit" type="submit" class="mc-btn mc-green">Buscar y unirme</button>
+          <button id="join-submit" type="submit" class="mc-btn mc-green">Unirme</button>
         </div>
       </form>
     </div>
@@ -933,7 +950,7 @@
     <div id="modal-invite" class="modal" hidden>
       <div class="dialog dialog-narrow" role="dialog" aria-modal="true">
         <h2 class="pixel-title">Invitar amigos</h2>
-        <p class="muted">Compartí la carpeta del server con tu amigo desde Google Drive (o la app que uses) y pasale este código:</p>
+        <p id="invite-help" class="muted"></p>
         <div class="invite-code" id="invite-code"></div>
         <p class="muted small">Tu amigo instala Bloque, toca "Unirme a uno compartido" y escribe el código.</p>
         <textarea id="invite-text" class="invite-text" readonly rows="5"></textarea>
@@ -1019,8 +1036,11 @@
           <label class="check-row"><input id="app-remote" type="checkbox" /> Responder a pedidos para prender desde Discord o el celular (en esta compu)</label>
           <label class="check-row"><input id="app-handoff" type="checkbox" /> Aceptar que otra compu del grupo me pase el server prendido</label>
           <label class="check-row"><input id="app-photos" type="checkbox" /> Juntar mis capturas del juego en la galería del grupo</label>
+          <label class="check-row"><input id="app-instant" type="checkbox" /> Mandar y recibir las fotos del grupo al instante</label>
+          <label class="check-row"><input id="app-awake" type="checkbox" /> No dejar que la compu se duerma mientras el server está prendido</label>
           <label class="check-row"><input id="app-beta" type="checkbox" /> Probar las versiones beta de Bloque antes que nadie</label>
         </div>
+        <div class="row"><button id="app-log" class="btn btn-ghost">Ver el registro de Bloque (para buscar errores)</button></div>
         <div class="card panel">
           <strong>Panel para el celular</strong>
           <p class="muted small">Abrí esta dirección en el navegador del celular (en el mismo WiFi) para ver el estado, leer el chat y prender o apagar el server.</p>
@@ -1277,6 +1297,49 @@
       </div>
     </div>
 
+    <!-- Conexión -->
+    <div id="modal-connection" class="modal" hidden>
+      <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="conn-title">
+        <h2 id="conn-title" class="pixel-title">Cómo entran tus amigos</h2>
+        <div id="conn-modes" class="panel"></div>
+        <div id="conn-probe-row" class="row">
+          <button id="conn-probe" class="btn">Probar si mi internet deja</button>
+          <span id="conn-probe-text" class="muted small"></span>
+        </div>
+        <div id="conn-tailscale-row" class="row"><button id="conn-tailscale" class="btn">Bajar Tailscale (gratis)</button></div>
+        <label id="conn-own-field" class="field">
+          <span class="field-label">Tu dirección (con el puerto, si no es 25565)</span>
+          <input id="conn-own" type="text" spellcheck="false" maxlength="260" placeholder="miserver.com o 190.1.2.3:25570" />
+        </label>
+        <div id="conn-name" class="panel">
+          <strong>Nombre propio (opcional)</strong>
+          <p class="muted small">Elegí un nombre gratis en duckdns.org y Bloque lo apunta solo a tu server cada vez que lo prendés.</p>
+          <div class="row">
+            <input id="conn-domain" type="text" spellcheck="false" maxlength="80" placeholder="minombre" class="grow" aria-label="Nombre de DuckDNS" />
+            <span class="muted">.duckdns.org</span>
+            <button id="conn-duck" class="btn btn-ghost">Abrir DuckDNS</button>
+          </div>
+          <input id="conn-token" type="password" spellcheck="false" maxlength="60" autocomplete="off" aria-label="Token de DuckDNS" />
+        </div>
+        <label class="field">
+          <span class="field-label">Puerto del server (con el server apagado)</span>
+          <input id="conn-port" type="number" min="1024" max="65535" />
+        </label>
+        <div class="dialog-actions">
+          <button id="conn-new" class="btn btn-danger">Pedir otra dirección a playit</button>
+          <span class="spacer"></span>
+          <button id="conn-cancel" class="btn btn-ghost">Cancelar</button>
+          <button id="conn-save" class="mc-btn mc-green">Guardar</button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Foto recién subida -->
+    <button id="photo-pop" class="photo-pop" type="button" hidden>
+      <img id="photo-pop-img" alt="" />
+      <span id="photo-pop-text"></span>
+    </button>
+
     <!-- Preparar mi Minecraft -->
     <div id="modal-prepare" class="modal" hidden>
       <div class="dialog dialog-narrow" role="dialog" aria-modal="true" aria-labelledby="prepare-title">
@@ -1289,8 +1352,20 @@
           <select id="prep-shader" aria-label="Shader">
             <option value="">Sin shader por ahora</option>
           </select>
-          <p class="muted small">Los shaders necesitan una compu con buena placa de video. Se prenden y apagan en el juego con la tecla K.</p>
+          <p class="muted small">Los shaders se ven solo en la compu que los instala: cada amigo tiene que tocar "Preparar mi Minecraft" en la suya. En el juego se prenden y apagan con la tecla K.</p>
+          <div id="prep-companions" class="panel" hidden>
+            <strong>Mods para que anden los plugins del server</strong>
+            <div id="prep-companions-list"></div>
+          </div>
+          <label id="prep-group-row" class="check-row"><input id="prep-group" type="checkbox" /> Recomendarle estos extras a todo el grupo</label>
         </div>
+        <label class="field">
+          <span class="field-label">¿Con qué abrís el Minecraft?</span>
+          <select id="prep-target">
+            <option value="oficial">Launcher oficial de Minecraft</option>
+            <option value="comun">Otro launcher que usa la carpeta .minecraft</option>
+          </select>
+        </label>
         <div class="dialog-actions">
           <button id="prepare-cancel" class="btn btn-ghost">Cancelar</button>
           <button id="prepare-go" class="mc-btn mc-green">Preparar</button>
@@ -1357,6 +1432,7 @@
     <script src="tabs.js"></script>
     <script src="explain.js"></script>
     <script src="features.js"></script>
+    <script src="connection.js"></script>
     <script src="mapeditor.js"></script>
     <script src="tour.js"></script>
     <script src="modals.js"></script>

@@ -17,6 +17,7 @@ const { Transform } = require('stream');
 const OBJECTS = 'objetos';
 const VERSIONS = 'versiones';
 const KEEP_VERSIONS = 15;
+const RECENT_MS = 24 * 3600 * 1000;
 // Lo que ya viene comprimido no se vuelve a comprimir.
 const RAW_EXT = new Set(['.mca', '.mcc', '.jar', '.zip', '.png', '.gz', '.dat', '.ogg', '.jpg']);
 
@@ -204,8 +205,18 @@ class SyncStore {
     return manifest;
   }
 
-  async manifest(folder, name) {
-    return readJson(path.join(folder, VERSIONS, name));
+  // Con `rev`, la lista de esa versión exacta: si dos compus guardaron la misma
+  // versión sin verse, la otra queda con un nombre de conflicto.
+  async manifest(folder, name, rev) {
+    const manifest = await readJson(path.join(folder, VERSIONS, name));
+    if (!rev || (manifest && (!manifest.rev || manifest.rev === rev))) return manifest;
+    const stem = name.replace(/\.json$/, '');
+    for (const other of await fs.promises.readdir(path.join(folder, VERSIONS)).catch(() => [])) {
+      if (!other.startsWith(`${stem}.sync-conflict-`)) continue;
+      const m = await readJson(path.join(folder, VERSIONS, other));
+      if (m && m.rev === rev) return m;
+    }
+    return null;
   }
 
   // Deja la carpeta local igual a la lista: baja lo que cambió y borra lo que
@@ -228,7 +239,7 @@ class SyncStore {
           const ok = await downloadObject(folder, h, path.join(staging, rel));
           if (!ok) {
             throw new Error(
-              `Hay una versión más nueva del server (guardada por ${manifest.savedBy || 'otra persona'}), pero tu Google Drive o Dropbox todavía la está bajando. Esperá un poco y probá de nuevo.`,
+              `Hay una versión más nueva del server (guardada por ${manifest.savedBy || 'otra persona'}), pero todavía se está bajando. Esperá un poco y probá de nuevo.`,
             );
           }
           changed.push(rel);
@@ -270,7 +281,8 @@ class SyncStore {
           return {
             name,
             version: m.version || null,
-            conflict: name.startsWith('conflicto-'),
+            conflict: name.startsWith('conflicto-') || /\.sync-conflict-/.test(name),
+            rev: m.rev || null,
             savedAt: m.savedAt,
             savedBy: m.savedBy,
             size: m.size || 0,
@@ -293,7 +305,7 @@ class SyncStore {
       return;
     }
     const numbered = names.filter((n) => /^\d+\.json$/.test(n)).sort();
-    const conflicts = names.filter((n) => n.startsWith('conflicto-')).sort();
+    const conflicts = names.filter((n) => n.startsWith('conflicto-') || /\.sync-conflict-/.test(n)).sort();
     for (const old of numbered.slice(0, Math.max(0, numbered.length - KEEP_VERSIONS))) await fs.promises.rm(path.join(dir, old), { force: true });
     for (const old of conflicts.slice(0, Math.max(0, conflicts.length - 5))) await fs.promises.rm(path.join(dir, old), { force: true });
     await this.gc(folder);
@@ -339,6 +351,9 @@ class SyncStore {
       for (const file of files) {
         const h = file.replace(/\.gz$/, '').replace(/\.subiendo$/, '');
         const stale = file.endsWith('.subiendo');
+        // Uno recién llegado puede ser de una versión cuya lista todavía no llegó.
+        const stat = await fs.promises.stat(path.join(objects, prefix, file)).catch(() => null);
+        if (!stat || Date.now() - stat.mtimeMs < RECENT_MS) continue;
         if (stale || !used.has(h)) await fs.promises.rm(path.join(objects, prefix, file), { force: true });
       }
     }

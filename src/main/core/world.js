@@ -7,6 +7,7 @@ const { worldFolders } = require('./backups');
 const nbt = require('./nbt');
 const region = require('./region');
 const { readSpawn } = require('./warmup');
+const datapack = require('./datapack');
 
 const execFileAsync = promisify(execFile);
 
@@ -19,6 +20,8 @@ const NAMESPACED_TYPES_SINCE = Date.parse('2022-06-07T00:00:00Z');
 
 const DIFFICULTIES = ['peaceful', 'easy', 'normal', 'hard'];
 const GAMEMODES = ['survival', 'creative', 'adventure', 'spectator'];
+// La barra de ubicación existe desde la 1.21.6.
+const LOCATOR_SINCE = Date.parse('2025-06-17T00:00:00Z');
 const LEVEL_TYPES = ['normal', 'flat', 'large_biomes', 'amplified'];
 const OLD_LEVEL_TYPES = { normal: 'default', flat: 'flat', large_biomes: 'largeBiomes', amplified: 'amplified' };
 
@@ -34,6 +37,8 @@ const GAMERULES = {
   playersSleepingPercentage: 'players_sleeping_percentage',
   showDeathMessages: 'show_death_messages',
   doInsomnia: 'spawn_phantoms',
+  // La barra que muestra dónde está cada jugador, arriba de la experiencia (1.21.6+).
+  locatorBar: 'locator_bar',
 };
 
 const released = (meta) => (meta.releaseTime ? Date.parse(meta.releaseTime) : Infinity);
@@ -123,6 +128,9 @@ class Worlds {
       spawnProtection: Number(props['spawn-protection'] || 16),
       levelType: levelType === 'default' ? 'normal' : levelType === 'largebiomes' ? 'large_biomes' : levelType,
       hasSimulation: released(meta) >= SIMULATION_SINCE,
+      hasLocatorBar: released(meta) >= LOCATOR_SINCE,
+      closedDims: { nether: false, end: false, ...(meta.closedDims || {}) },
+      canCloseDims: datapack.supported(meta),
       gamerules: { ...(meta.gamerules || {}) },
       worldExists: (await worldFolders(this.store.dir(id)).catch(() => [])).includes(await this.store.worldName(id)),
     };
@@ -173,6 +181,16 @@ class Worlds {
       await this.store.setFlags(id, { gamerules: rules });
     }
 
+    if (patch.closedDims) {
+      const before = { nether: false, end: false, ...(meta.closedDims || {}) };
+      const closed = { nether: Boolean(patch.closedDims.nether), end: Boolean(patch.closedDims.end) };
+      if ((closed.nether || closed.end) && !datapack.supported(meta)) throw new Error('Cerrar el Nether o el End necesita Minecraft 1.13 o más nuevo (y que el datapack de Bloque ande en esta versión).');
+      if (closed.nether !== before.nether || closed.end !== before.end) {
+        await this.store.setFlags(id, { closedDims: closed });
+        live.push(...datapack.dimensionCommands(closed));
+      }
+    }
+
     const running = this.isRunning(id) && this.runner.state().status === 'running';
     if (running) for (const command of live) this.runner.sendCommand(command, { echo: false });
     const needsRestart = running && Object.keys(props).some((k) => !['difficulty', 'gamemode'].includes(k));
@@ -190,6 +208,7 @@ class Worlds {
     for (const [rule, value] of Object.entries(meta.gamerules || {})) {
       for (const command of this.gameruleCommands(rule, value)) this.runner.sendCommand(command, { echo: false });
     }
+    if (meta.closedDims && datapack.supported(meta)) for (const command of datapack.dimensionCommands(meta.closedDims)) this.runner.sendCommand(command, { echo: false });
   }
 
   // ---------- Varios mundos ----------

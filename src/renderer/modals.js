@@ -23,10 +23,15 @@ async function joinByCode(event) {
   const code = $('join-code').value.trim();
   if (!code) return;
   $('join-error').hidden = true;
-  busy('Buscando la carpeta compartida en tu compu…');
+  busy('Conectando con el grupo…');
   try {
     const meta = await api.call('shared:joinByCode', code);
     busy(null);
+    if (meta.pending) {
+      closeModal('modal-join');
+      toast('Conectando con tu amigo. Dejá Bloque abierto: te aviso cuando esté listo.');
+      return;
+    }
     await joined(meta);
   } catch (err) {
     busy(null);
@@ -53,6 +58,16 @@ async function openInvite() {
     toast('No encuentro la carpeta compartida en esta compu.', true);
     return;
   }
+  if (server.shared.p2p) {
+    const code = await withBusy('Armando el código…', () => api.call('p2p:invite', server.id));
+    if (!code) return;
+    $('invite-help').textContent = 'Pasale este código solo a gente de confianza: con él se puede prender y cambiar el server. Tu amigo se puede sumar mientras tengas Bloque abierto.';
+    $('invite-code').textContent = `${code.slice(0, 18)}…`;
+    $('invite-text').value = [`¡Sumate a "${server.name}"! Es un server de Minecraft ${server.mcVersion} que podemos prender cualquiera.`, '1. Instalá Bloque y tocá "Unirme a uno compartido".', '2. Pegá este código:', code, ...(status.address ? [`Para entrar a jugar: ${status.address}`] : [])].join('\n');
+    openModal('modal-invite');
+    return;
+  }
+  $('invite-help').textContent = 'Compartí la carpeta del server con tu amigo desde Google Drive (o la app que uses) y pasale este código:';
   $('invite-code').textContent = status.code;
   const lines = [
     `¡Sumate a "${server.name}"! Es un server de Minecraft ${server.mcVersion} que podemos prender cualquiera de los dos.`,
@@ -417,6 +432,28 @@ async function prepareClient() {
   if (info && info.supported) {
     $('prep-shader').replaceChildren(new Option('Sin shader por ahora', ''), ...Object.entries(info.shaders).map(([k, label]) => new Option(label, k)));
   }
+  // Lo que eligió el grupo viene marcado.
+  const group = info && info.group ? info.group.extras : null;
+  if (group) {
+    $('prep-sodium').checked = Boolean(group.sodium);
+    $('prep-iris').checked = Boolean(group.iris);
+    $('prep-shader').value = group.shader || '';
+  }
+  $('prep-group').checked = false;
+  $('prep-group-row').hidden = !(info && info.shared);
+  const companions = (info && info.companions) || [];
+  $('prep-companions').hidden = !companions.length;
+  $('prep-companions-list').replaceChildren(
+    ...companions.map((c) => {
+      const row = el('label', 'check-row');
+      const box = el('input');
+      box.type = 'checkbox';
+      box.checked = c.needed;
+      box.dataset.project = c.id;
+      row.append(box, document.createTextNode(` ${c.title}${c.needed ? ' (sin esto no anda)' : ''}`));
+      return row;
+    }),
+  );
   const sync = () => {
     $('prep-shader').disabled = !$('prep-iris').checked;
   };
@@ -428,14 +465,23 @@ async function prepareClient() {
 async function runPrepare() {
   const server = selected();
   closeModal('modal-prepare');
-  const extras = $('prepare-extras').hidden ? {} : { sodium: $('prep-sodium').checked, iris: $('prep-iris').checked, shader: $('prep-iris').checked ? $('prep-shader').value : '' };
+  const extras = $('prepare-extras').hidden
+    ? {}
+    : {
+        sodium: $('prep-sodium').checked,
+        iris: $('prep-iris').checked,
+        shader: $('prep-iris').checked ? $('prep-shader').value : '',
+        companions: [...$('prep-companions-list').querySelectorAll('input:checked')].map((b) => b.dataset.project),
+        forGroup: !$('prep-group-row').hidden && $('prep-group').checked,
+      };
+  extras.target = $('prep-target').value;
   const result = await withBusy('Preparando tu Minecraft…', () => api.call('client:prepare', server.id, extras));
   if (!result) return;
   const unknown = result.unknown.length ? ` No supe si estos van en el juego, no los copié: ${result.unknown.join(', ')}.` : '';
   const added = result.extras && result.extras.length ? ` También instalé: ${result.extras.join(', ')}.` : '';
   await confirmDialog({
-    title: '¡Listo!',
-    text: `Abrí el launcher de Minecraft, elegí el perfil "${server.name} (Bloque)" y tocá Jugar. El server ya está en "Multijugador".${result.mods ? ` Se copiaron ${result.mods} mods.` : ''}${added}${unknown}${server.shared ? '\n\nCuando cambien los mods del server, Bloque te los actualiza solo.' : ''}`,
+    title: result.failed && result.failed.length ? 'Listo, pero faltó algo' : '¡Listo!',
+    text: `${result.common ? `Abrí tu launcher, elegí la versión "${result.versionId}" y tocá Jugar. En Multijugador agregá la dirección del server. Los mods quedaron en ${result.gameDir}.` : `Abrí el launcher de Minecraft, elegí el perfil "${server.name} (Bloque)" y tocá Jugar. El server ya está en "Multijugador".`}${result.failed && result.failed.length ? `\n\nNo se pudo instalar:\n• ${result.failed.join('\n• ')}\n\n` : ''}${result.mods ? ` Se copiaron ${result.mods} mods.` : ''}${added}${unknown}${server.shared ? '\n\nCuando cambien los mods del server, Bloque te los actualiza solo.' : ''}`,
     okLabel: 'Entendido',
     tone: 'green',
   });

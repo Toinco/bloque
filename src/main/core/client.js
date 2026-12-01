@@ -6,7 +6,7 @@ const { promisify } = require('util');
 const { fetchJson, downloadFile } = require('./download');
 const { FABRIC_META, FORGE_MAVEN, NEOFORGE_MAVEN, forgeArtifact, isPaperLike } = require('./versions');
 const { ensureJava } = require('./java');
-const { identifyFiles, projectsInfo, TARGETS, latestVersion, primaryFile } = require('./addons');
+const { MODRINTH, identifyFiles, projectsInfo, TARGETS, latestVersion, primaryFile } = require('./addons');
 const { minecraftDir } = require('./world');
 const nbt = require('./nbt');
 
@@ -175,6 +175,10 @@ async function clientMods(serverDir, meta) {
 
 const SHADERS = {
   'complementary-reimagined': 'Complementary Reimagined',
+  'complementary-unbound': 'Complementary Unbound (más realista)',
+  'bsl-shaders': 'BSL',
+  'photon-shader': 'Photon (muy lindo, compu potente)',
+  'miniature-shader': 'Miniature (liviano)',
   'makeup-ultra-fast-shaders': 'MakeUp Ultra Fast (para compus lentas)',
 };
 
@@ -191,13 +195,106 @@ function extrasSupported(meta) {
   return t >= Date.parse(loader === 'neoforge' ? '2024-06-13T00:00:00Z' : '2021-01-15T00:00:00Z');
 }
 
-async function downloadModrinth(project, loaders, mcVersion, dest) {
-  const fake = { type: 'fabric', mcVersion };
-  const version = await latestVersion(project, fake, mcVersion, loaders);
-  if (!version) return null;
-  const file = primaryFile(version);
-  await downloadFile(file.url, path.join(dest, file.filename), { sha1: file.hashes.sha1 });
+// ---------- Mods del juego que acompañan a los plugins ----------
+//
+// Algunos plugins no hacen nada solos: el chat de voz, los mapas y otros
+// necesitan su mod en el juego de cada jugador. Se buscan en Modrinth: es el
+// mismo proyecto, en su versión para Fabric.
+
+// Los que sin el mod en el juego no sirven: van marcados de entrada.
+const NEEDS_CLIENT = new Set(['simple-voice-chat', 'velorise-simple-map', 'journeymap', 'xaeros-minimap', 'xaeros-world-map', 'plasmo-voice', 'emotecraft', 'distanthorizons', 'jade', 'axiom', 'customizable-player-models', 'voxy', 'mapfrontiers']);
+// Tienen versión de Fabric, pero es para servers: en el juego no hacen falta.
+const SERVER_ONLY = new Set(['chunky', 'skinsrestorer', 'spark', 'luckperms', 'geyser', 'floodgate', 'viaversion', 'viabackwards', 'bluemap', 'sleep', 'essentialsx', 'worldguard', 'coreprotect', 'lithium', 'ferrite-core', 'grimac', 'squaremap', 'dynmap', 'pl3xmap', 'discordsrv', 'tab-was-taken', 'minimotd', 'multiverse-core']);
+
+async function companionList(serverDir, meta) {
+  if (!isPaperLike(meta) || !extrasSupported(meta)) return [];
+  const ids = new Map();
+  for (const [project, info] of Object.entries(meta.addons || {})) ids.set(project, typeof info === 'string' ? info : info && info.file);
+  // Los que se copiaron a mano se reconocen por su contenido.
+  const known = new Set(ids.values());
+  const dir = path.join(serverDir, TARGETS[meta.type].dir);
+  const hashes = {};
+  for (const file of (await fs.promises.readdir(dir).catch(() => [])).filter((f) => f.endsWith('.jar') && !known.has(f))) hashes[await sha1(path.join(dir, file))] = file;
+  const found = await identifyFiles(Object.keys(hashes)).catch(() => ({}));
+  for (const [hash, version] of Object.entries(found)) if (!ids.has(version.project_id)) ids.set(version.project_id, hashes[hash]);
+  const list = [...ids.keys()].filter((id) => /^[\w-]+$/.test(id));
+  const projects = list.length ? await projectsInfo(list) : [];
+  const fileOf = (p) => ids.get(p.id) || ids.get(p.slug) || '';
+  return projects
+    .filter((p) => (p.loaders || []).includes('fabric') && !SERVER_ONLY.has(p.slug) && p.client_side !== 'unsupported' && (p.client_side !== 'unknown' || NEEDS_CLIENT.has(p.slug)))
+    .map((p) => ({ id: p.id, slug: p.slug, title: p.title, needed: NEEDS_CLIENT.has(p.slug) || p.client_side === 'required', file: fileOf(p) }));
+}
+
+// Versión del mod que va con el plugin: la del mismo número (por ejemplo
+// voicechat-bukkit-2.6.25.jar → la 2.6.25 de Fabric), o la última.
+async function companionVersion(companion, meta, loaders) {
+  const number = (/(\d+\.\d+(?:\.\d+)*)/.exec(String(companion.file || '').replace(/\.jar$/i, '')) || [])[1];
+  if (number) {
+    const url = `${MODRINTH}/project/${encodeURIComponent(companion.id)}/version?loaders=${encodeURIComponent(JSON.stringify(loaders))}&game_versions=${encodeURIComponent(JSON.stringify([meta.mcVersion]))}`;
+    const versions = await fetchJson(url).catch(() => []);
+    const same = versions.find((v) => v.version_number.split(/[^\d.]+/).includes(number));
+    if (same) return same;
+  }
+  return latestVersion(companion.id, { type: 'fabric', mcVersion: meta.mcVersion }, meta.mcVersion, loaders);
+}
+
+// Baja un mod del juego con lo que necesita. Respeta la versión exacta que pide
+// cada mod: Iris solo anda con el Sodium que indica, y no siempre es el último.
+async function downloadClientMod({ project, versionId, version }, { loaders, mcVersion, dest, state }) {
+  let pick = version || null;
+  if (!pick && versionId) pick = await fetchJson(`${MODRINTH}/version/${encodeURIComponent(versionId)}`);
+  if (!pick) pick = await latestVersion(project, { type: 'fabric', mcVersion }, mcVersion, loaders);
+  if (!pick) return null;
+  if (state.has(pick.project_id)) return state.get(pick.project_id);
+  const file = primaryFile(pick);
+  state.set(pick.project_id, file.filename);
+  await downloadFile(file.url, path.join(dest, path.basename(file.filename)), { sha1: file.hashes.sha1 });
+  for (const dep of pick.dependencies || []) {
+    if (dep.dependency_type !== 'required' || (dep.project_id && state.has(dep.project_id))) continue;
+    if (!dep.version_id && !dep.project_id) continue;
+    const got = await downloadClientMod({ project: dep.project_id, versionId: dep.version_id }, { loaders, mcVersion, dest, state });
+    if (!got) throw new Error(`le falta otro mod que todavía no salió para la ${mcVersion}`);
+  }
   return file.filename;
+}
+
+// Cambia opciones sueltas de options.txt sin tocar el resto.
+async function setGameOptions(file, changes) {
+  let lines = [];
+  try {
+    lines = (await fs.promises.readFile(file, 'utf8')).split(/\r?\n/);
+  } catch {
+    // El juego completa el resto la primera vez.
+  }
+  const pending = new Map(Object.entries(changes));
+  const out = lines.map((line) => {
+    const key = line.split(':')[0];
+    if (!pending.has(key)) return line;
+    const value = pending.get(key);
+    pending.delete(key);
+    return `${key}:${value}`;
+  });
+  while (out.length && out[out.length - 1] === '') out.pop();
+  for (const [key, value] of pending) out.push(`${key}:${value}`);
+  await fs.promises.mkdir(path.dirname(file), { recursive: true });
+  await fs.promises.writeFile(file, `${out.join('\n')}\n`);
+}
+
+// ---------- Extras que recomienda el grupo ----------
+
+const GROUP_EXTRAS = 'extras.json';
+
+async function readGroupExtras(sharedFolder) {
+  const data = await readJson(path.join(sharedFolder, 'cliente', GROUP_EXTRAS));
+  return data && data.hash && data.extras ? data : null;
+}
+
+async function writeGroupExtras(sharedFolder, extras, who) {
+  const keep = { sodium: Boolean(extras.sodium), iris: Boolean(extras.iris), shader: extras.shader || '' };
+  const parts = [keep.sodium && 'Sodium', keep.iris && 'Iris', SHADERS[keep.shader]].filter(Boolean);
+  const data = { hash: crypto.createHash('sha1').update(JSON.stringify(keep)).digest('hex'), extras: keep, text: parts.join(', ') || 'sin extras', by: who.by, machineId: who.machineId, at: new Date().toISOString() };
+  await fs.promises.mkdir(path.join(sharedFolder, 'cliente'), { recursive: true });
+  await fs.promises.writeFile(path.join(sharedFolder, 'cliente', GROUP_EXTRAS), JSON.stringify(data, null, 2));
 }
 
 const MANIFEST = '.bloque-mods.json';
@@ -218,11 +315,13 @@ async function launcherRunning() {
   }
 }
 
-async function prepareClient({ meta, serverDir, dataDir, address, extras = {}, onProgress = () => {} }) {
-  if (await launcherRunning()) {
+// extras.target: 'oficial' (perfil propio en el launcher de Mojang) o 'comun'
+// (la carpeta .minecraft de siempre, para los que usan otro launcher).
+async function prepareClient({ meta, serverDir, dataDir, address, extras = {}, onProgress = () => {}, mcDir = minecraftDir() }) {
+  const common = extras.target === 'comun';
+  if (!common && (await launcherRunning())) {
     throw new Error('Cerrá el launcher de Minecraft (y el juego, si está abierto) y tocá de nuevo "Preparar mi Minecraft". Con el launcher abierto, sus perfiles pisan los cambios de Bloque y el juego arranca sin los mods del server.');
   }
-  const mcDir = minecraftDir();
   onProgress({ step: 'client-profile' });
   await fs.promises.mkdir(mcDir, { recursive: true });
   const profilesFile = path.join(mcDir, 'launcher_profiles.json');
@@ -231,56 +330,91 @@ async function prepareClient({ meta, serverDir, dataDir, address, extras = {}, o
     await fs.promises.writeFile(profilesFile, JSON.stringify({ profiles: {}, settings: {}, version: 3 }, null, 2));
   }
 
-  const wantsExtras = extrasSupported(meta) && (extras.sodium || extras.iris);
+  const supported = extrasSupported(meta);
+  const chosen = new Set(Array.isArray(extras.companions) ? extras.companions : []);
+  const companions = supported && chosen.size ? (await companionList(serverDir, meta)).filter((c) => chosen.has(c.id)) : [];
+  const wantsExtras = supported && Boolean(extras.sodium || extras.iris || companions.length);
   // Con extras en un server sin mods, el perfil del jugador va con Fabric.
   const loaderMeta = wantsExtras && meta.type !== 'fabric' && meta.type !== 'neoforge' ? { ...meta, type: 'fabric', loaderVersion: null } : meta;
   const versionId = await installLoader(loaderMeta, mcDir, dataDir, onProgress);
   const safeName = meta.name.replace(/[\\/:*?"<>|]/g, '').trim() || 'Server';
-  const gameDir = path.join(mcDir, 'bloque', `${safeName}-${meta.id.slice(-6)}`);
+  const gameDir = common ? mcDir : path.join(mcDir, 'bloque', `${safeName}-${meta.id.slice(-6)}`);
   await fs.promises.mkdir(gameDir, { recursive: true });
 
   // Copia las opciones del juego (teclas, gráficos) la primera vez.
   const options = path.join(mcDir, 'options.txt');
-  if (fs.existsSync(options) && !fs.existsSync(path.join(gameDir, 'options.txt'))) {
+  if (!common && fs.existsSync(options) && !fs.existsSync(path.join(gameDir, 'options.txt'))) {
     await fs.promises.copyFile(options, path.join(gameDir, 'options.txt'));
   }
 
   onProgress({ step: 'client-mods' });
   const mods = await clientMods(serverDir, meta);
   const modsDir = path.join(gameDir, 'mods');
-  if (mods.copy.length || fs.existsSync(modsDir) || wantsExtras) {
-    await fs.promises.rm(modsDir, { recursive: true, force: true });
-    await fs.promises.mkdir(modsDir, { recursive: true });
-    for (const file of mods.copy) await fs.promises.copyFile(path.join(serverDir, TARGETS[meta.type].dir, file), path.join(modsDir, file));
-  }
+  const failed = [];
   const added = [];
   const extraFiles = [];
+  try {
+    // Saca solo lo que puso Bloque la vez anterior: los mods que agregó cada
+    // uno por su cuenta se quedan.
+    const previous = (await readJson(path.join(gameDir, MANIFEST))) || { server: [], extras: [] };
+    for (const file of [...(previous.server || []), ...(previous.extras || [])]) await fs.promises.rm(path.join(modsDir, path.basename(file)), { force: true });
+    if (mods.copy.length || wantsExtras) await fs.promises.mkdir(modsDir, { recursive: true });
+    for (const file of mods.copy) await fs.promises.copyFile(path.join(serverDir, TARGETS[meta.type].dir, file), path.join(modsDir, file));
+  } catch (err) {
+    if (['EBUSY', 'EPERM', 'EACCES'].includes(err.code)) throw new Error('Cerrá el Minecraft: tiene los mods abiertos y no se pueden cambiar.');
+    throw err;
+  }
   if (wantsExtras) {
     onProgress({ step: 'client-extras' });
     const loaders = [extrasLoader(meta)];
-    const projects = [];
-    if (extras.sodium || extras.iris) projects.push(['sodium', 'Sodium']);
-    if (extras.iris) projects.push(['iris', 'Iris']);
-    // Sodium e Iris en Fabric necesitan la Fabric API solo en algunas versiones: Iris la trae adentro.
-    for (const [project, label] of projects) {
-      const file = await downloadModrinth(project, loaders, meta.mcVersion, modsDir).catch(() => null);
-      if (file) {
-        added.push(label);
-        extraFiles.push(file);
+    const state = new Map();
+    const opts = { loaders, mcVersion: meta.mcVersion, dest: modsDir, state };
+    const add = async (what, label) => {
+      try {
+        const file = await downloadClientMod(what, opts);
+        if (file) added.push(label);
+        else failed.push(`${label}: todavía no salió para la ${meta.mcVersion}`);
+        return Boolean(file);
+      } catch (err) {
+        failed.push(`${label}: ${err.message}`);
+        return false;
       }
+    };
+    // Iris primero: trae el Sodium exacto que necesita.
+    const iris = extras.iris && (await add({ project: 'iris' }, 'Iris'));
+    if (iris) added.push('Sodium');
+    if (extras.sodium && !iris) await add({ project: 'sodium' }, 'Sodium');
+    for (const c of companions) {
+      const version = await companionVersion(c, meta, loaders).catch(() => null);
+      await add(version ? { version } : { project: c.id }, c.title);
     }
-    if (extras.iris && extras.shader && SHADERS[extras.shader]) {
-      const shaderDir = path.join(gameDir, 'shaderpacks');
-      await fs.promises.mkdir(shaderDir, { recursive: true });
-      const pack = await downloadModrinth(extras.shader, ['iris', 'optifine'], meta.mcVersion, shaderDir).catch(() => null);
-      if (pack) {
-        added.push(SHADERS[extras.shader]);
-        await fs.promises.mkdir(path.join(gameDir, 'config'), { recursive: true });
-        await fs.promises.writeFile(path.join(gameDir, 'config', 'iris.properties'), `shaderPack=${pack}\nenableShaders=true\n`);
+    // Casi todos los mods de Fabric la usan, aunque no todos lo digan.
+    if (loaders[0] === 'fabric') await downloadClientMod({ project: 'P7dR8mSH' }, opts).catch((err) => failed.push(`Fabric API: ${err.message}`));
+    extraFiles.push(...state.values());
+
+    if (iris) {
+      // Iris dibuja con OpenGL: con Vulkan los shaders no cargan (26.2+).
+      const released = meta.releaseTime ? Date.parse(meta.releaseTime) : Infinity;
+      if (released >= Date.parse('2026-03-01')) await setGameOptions(path.join(gameDir, 'options.txt'), { preferredGraphicsBackend: '"opengl"' });
+      if (extras.shader && SHADERS[extras.shader]) {
+        const label = SHADERS[extras.shader];
+        try {
+          const version = await latestVersion(extras.shader, { type: 'fabric', mcVersion: meta.mcVersion }, meta.mcVersion, ['iris', 'optifine']);
+          if (!version) throw new Error(`todavía no salió para la ${meta.mcVersion}`);
+          const file = primaryFile(version);
+          const pack = path.basename(file.filename);
+          await downloadFile(file.url, path.join(gameDir, 'shaderpacks', pack), { sha1: file.hashes.sha1 });
+          await fs.promises.mkdir(path.join(gameDir, 'config'), { recursive: true });
+          await fs.promises.writeFile(path.join(gameDir, 'config', 'iris.properties'), `shaderPack=${pack}\nenableShaders=true\n`);
+          added.push(label);
+        } catch (err) {
+          failed.push(`${label}: ${err.message}`);
+        }
       }
     }
   }
   await fs.promises.writeFile(path.join(gameDir, MANIFEST), JSON.stringify({ server: mods.copy, extras: extraFiles }, null, 2));
+  if (common) return { versionId, gameDir, mods: mods.copy.length, unknown: mods.unknown, extras: added, failed, common };
 
   if (address) {
     const file = path.join(gameDir, 'servers.dat');
@@ -331,7 +465,7 @@ async function prepareClient({ meta, serverDir, dataDir, address, extras = {}, o
     };
     await fs.promises.writeFile(file, JSON.stringify(data, null, 2));
   }
-  return { versionId, gameDir, mods: mods.copy.length, unknown: mods.unknown, extras: added };
+  return { versionId, gameDir, mods: mods.copy.length, unknown: mods.unknown, extras: added, failed };
 }
 
 function gameDirFor(meta) {
@@ -387,4 +521,4 @@ async function syncFromShared(sharedFolder, meta, knownHash) {
   return { changed: true, hash: info.hash, count: info.mods.length };
 }
 
-module.exports = { launcherRunning, prepareClient, serversDat, extrasSupported, publishClientMods, syncFromShared, gameDirFor, SHADERS };
+module.exports = { companionList, readGroupExtras, writeGroupExtras, setGameOptions, launcherRunning, prepareClient, serversDat, extrasSupported, publishClientMods, syncFromShared, gameDirFor, SHADERS };

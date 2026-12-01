@@ -1,7 +1,7 @@
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
-const { app, BrowserWindow, ipcMain, shell, clipboard, dialog, Notification, Tray, Menu, nativeImage } = require('electron');
+const { app, BrowserWindow, ipcMain, shell, clipboard, dialog, Notification, Tray, Menu, nativeImage, powerSaveBlocker, powerMonitor } = require('electron');
 const { ServerStore } = require('./core/servers');
 const { ServerRunner } = require('./core/runner');
 const { Tunnel } = require('./core/tunnel');
@@ -23,21 +23,40 @@ const { diagnose } = require('./core/diagnose');
 const disk = require('./core/disk');
 const tools = require('./core/tools');
 const modpacks = require('./core/modpacks');
-const { prepareClient } = require('./core/client');
+const { prepareClient, writeGroupExtras } = require('./core/client');
 const { addLocalFiles, checkCompat, search: searchAddons, installDatapack, listDatapacks, removeDatapack, resourcePackInfo, updateAll, supportsAddons } = require('./core/addons');
 const { escapeProperty } = require('./core/servers');
 const { createFeatures } = require('./features');
 const { isProxy } = require('./core/versions');
+const applog = require('./core/applog');
+const { Awake } = require('./core/awake');
+const { P2P, parseCode } = require('./core/p2p');
+const ddns = require('./core/ddns');
+const voice = require('./core/voice');
+const { DirectLink, privateIp, publicIp } = require('./core/direct');
 
 app.setName('Bloque');
 // Para probar sin tocar los servers de verdad: BLOQUE_DATA_DIR=/otra/carpeta npm start
 if (process.env.BLOQUE_DATA_DIR) app.setPath('userData', process.env.BLOQUE_DATA_DIR);
+
+// Un solo Bloque abierto por compu. Si quedó en la bandeja y lo abren de nuevo,
+// se muestra el que ya estaba: dos a la vez se pelean por el puerto y el túnel.
+const onlyOne = app.requestSingleInstanceLock();
+if (!onlyOne) app.exit(0);
+app.on('second-instance', () => {
+  if (store) showWindow();
+});
+
+// Un error inesperado no tiene que tirar abajo la app (ni el server con ella).
+process.on('uncaughtException', (err) => applog.log('error', (err && err.stack) || err));
+process.on('unhandledRejection', (err) => applog.log('error', (err && err.stack) || err));
 
 const EXTERNAL_LINKS = {
   eula: 'https://aka.ms/MinecraftEULA',
   playit: 'https://playit.gg/account/tunnels',
   curseforge: 'https://console.curseforge.com/',
   launcher: 'https://www.minecraft.net/download',
+  duckdns: 'https://www.duckdns.org/',
 };
 
 const SHARED_POLL_MS = 20000;
@@ -61,6 +80,8 @@ let updater = null;
 let github = null;
 let gateWin = null;
 let features = null;
+let awake = null;
+let p2p = null;
 let binDir = null;
 // Trabajo que sigue al apagar el server (backup y, si es compartido, subirlo).
 // La app espera a que termine antes de cerrarse.
@@ -130,12 +151,26 @@ function discord(meta, content) {
 
 // Cuando el server y el túnel están arriba, consulta la dirección pública como
 // lo haría el juego de un amigo, para confirmar que se puede entrar desde afuera.
-async function checkPublicAddress() {
-  const run = ++checkRun;
+function pingableAddress() {
   // Con el puerto explícito la comprobación no depende de que el DNS de esta
   // red resuelva los registros SRV.
-  const { address: domain, publicPort } = tunnel.state();
-  const address = domain && publicPort ? `${domain}:${publicPort}` : domain;
+  const { baseAddress: domain, publicPort } = tunnel.state();
+  return domain && publicPort ? `${domain}:${publicPort}` : domain;
+}
+
+// La conexión directa no se puede probar desde adentro de la casa (muchos
+// routers no dejan): se le pregunta a una página pública que consulta servers.
+async function externalCheck(address) {
+  const res = await fetch(`https://api.mcsrvstat.us/3/${encodeURIComponent(address)}`, { headers: { 'User-Agent': 'Bloque' }, signal: AbortSignal.timeout(15000) });
+  const data = await res.json();
+  if (!data.online) throw new Error('No respondió desde afuera.');
+  return { ms: null, motd: ((data.motd && data.motd.clean) || []).join(' ') };
+}
+
+async function checkPublicAddress() {
+  const run = ++checkRun;
+  const address = pingableAddress();
+  const direct = tunnel.state().mode === 'directo';
   const { serverId } = runner.state();
   if (!address || !serverId) return;
   const meta = await store.get(serverId).catch(() => null);
@@ -146,14 +181,15 @@ async function checkPublicAddress() {
   for (let attempt = 0; attempt < 15; attempt++) {
     if (run !== checkRun || runner.state().status !== 'running' || tunnel.state().status !== 'online') return;
     try {
-      const result = await pingServer(address);
-      const ours = meta && result.motd.includes(meta.name);
+      const result = direct ? await externalCheck(address) : await pingServer(address);
+      const ours = meta && (direct || result.motd.includes(meta.name));
       last = { status: ours ? 'ok' : 'unsure', ms: result.ms };
       if (ours) break;
     } catch (err) {
       last = { status: 'failed', error: err.message };
     }
-    await new Promise((resolve) => setTimeout(resolve, 4000));
+    if (direct && attempt >= 2) break;
+    await new Promise((resolve) => setTimeout(resolve, direct ? 20000 : 4000));
   }
   if (run === checkRun) send('tunnel:check', last);
 }
@@ -167,10 +203,143 @@ function maybeCheck() {
   }
 }
 
-function startTunnel(meta, sharedSecret) {
-  if (!sharedSecret && !tunnel.state().linked) return;
+// Cómo entran los amigos a este server desde esta compu (Ajustes → Conexión).
+function connectionOf(meta) {
+  return { mode: 'playit', own: '', duckdns: null, ...(meta.connection || {}) };
+}
+
+async function startTunnel(meta, sharedSecret) {
+  const conn = connectionOf(meta);
+  if (conn.mode === 'playit' && !sharedSecret && !tunnel.state().linked) return;
   const progress = (received, total) => send('install:progress', { step: 'tunnel', received, total });
-  tunnel.start(meta.port, progress, { sharedSecret, bedrockPort: meta.bedrock ? tools.BEDROCK_PORT : null }).catch(() => {});
+  const dir = store.dir(meta.id);
+  const voicePort = (await voice.installed(dir, meta).catch(() => false)) ? await voice.port(dir, meta) : null;
+  await tunnel
+    .start(meta.port, progress, {
+      mode: conn.mode,
+      sharedSecret: conn.mode === 'playit' ? sharedSecret || null : null,
+      bedrockPort: meta.bedrock ? tools.BEDROCK_PORT : null,
+      voicePort,
+      ownAddress: conn.mode === 'propia' ? conn.own : null,
+    })
+    .catch((err) => applog.log('tunel', err.message));
+}
+
+// El chat de voz tiene que saber su dirección pública antes de que arranque el
+// server (el plugin la lee una sola vez).
+async function prepareVoice(meta, sharedSecret) {
+  const dir = store.dir(meta.id);
+  if (!(await voice.installed(dir, meta).catch(() => false))) return;
+  if (connectionOf(meta).mode !== 'playit') {
+    await voice.setHost(dir, meta, null);
+    return;
+  }
+  const address = await tunnel.lookupVoice(sharedSecret).catch(() => null);
+  if (address) await voice.setHost(dir, meta, address);
+}
+
+// Cuando playit asigna la dirección de la voz con el server ya prendido (la
+// primera vez), se guarda y se reinicia si no hay nadie jugando.
+async function onVoiceAddress(address) {
+  const { serverId, status, players: online } = runner.state();
+  if (!address || !serverId || !runner.proc) return;
+  const meta = await store.get(serverId).catch(() => null);
+  if (!meta || !(await voice.setHost(store.dir(serverId), meta, address).catch(() => false))) return;
+  if (status === 'running' && !online.length) {
+    runner.pushLine('El chat de voz ya tiene dirección pública. Reinicio el server para activarlo (no hay nadie jugando).', 'info');
+    restartServer(serverId, 'voice').catch(() => {});
+  } else {
+    runner.pushLine('El chat de voz ya tiene dirección pública. Se activa la próxima vez que reinicies el server.', 'info');
+    notify('Chat de voz listo', 'Reiniciá el server cuando puedan para que se escuchen.');
+  }
+}
+
+// Nombre propio (DuckDNS): apenas hay dirección, se apunta el nombre ahí.
+let ddnsDone = '';
+async function updateName(state) {
+  const { serverId } = runner.state();
+  if (state.status !== 'online' || !state.baseAddress || !serverId || !runner.proc) return;
+  const meta = await store.get(serverId).catch(() => null);
+  const conn = meta && connectionOf(meta);
+  if (!conn || !conn.duckdns || !conn.duckdns.domain) return;
+  const [host, portText] = state.baseAddress.split(':');
+  const port = state.publicPort || Number(portText) || 25565;
+  const key = `${serverId}:${host}:${port}:${conn.duckdns.domain}`;
+  if (ddnsDone === key) return;
+  ddnsDone = key;
+  try {
+    await ddns.update(conn.duckdns, host);
+    tunnel.update({ alias: ddns.aliasFor(conn.duckdns.domain, port) });
+  } catch (err) {
+    ddnsDone = '';
+    applog.log('duckdns', err.message);
+    runner.pushLine(`No pude actualizar tu nombre de DuckDNS: ${err.message}`, 'err');
+  }
+}
+
+// Cada minuto comprueba que se siga pudiendo entrar. Si el túnel dice que está
+// conectado pero no deja pasar a nadie (pasa al volver del reposo o al cambiar
+// de WiFi), se vuelve a conectar solo.
+let publicFails = 0;
+async function publicWatch() {
+  const t = tunnel.state();
+  if (runner.state().status !== 'running' || t.status !== 'online' || t.mode !== 'playit' || !t.baseAddress) {
+    publicFails = 0;
+    return;
+  }
+  try {
+    await pingServer(pingableAddress());
+    publicFails = 0;
+  } catch (err) {
+    publicFails++;
+    applog.log('tunel', `No se pudo entrar desde internet (${publicFails}): ${err.message}`);
+    if (publicFails < 3) return;
+    publicFails = 0;
+    // Sin internet en la casa, reconectar no sirve de nada.
+    if (!(await publicIp())) return;
+    runner.pushLine('El túnel no dejaba entrar a nadie: lo estoy reconectando.', 'info');
+    await tunnel.restart().catch(() => {});
+  }
+}
+
+// ---------- Reposo de la compu ----------
+
+// La compu no se duerme sola con el server prendido (ni mientras guarda o sube
+// el mundo después de apagarlo).
+function refreshAwake() {
+  if (!awake || !settings) return;
+  awake.set(settings.get().keepAwake && (Boolean(runner.proc) || savingWorld > 0));
+}
+let savingWorld = 0;
+
+function onSleep() {
+  applog.log('reposo', 'La compu se va a dormir.');
+  if (runner.proc && runner.state().status === 'running') {
+    runner.sendCommand('save-all', { echo: false });
+    runner.pushLine('La compu se va a dormir: guardé el mundo. Los jugadores se van a desconectar hasta que vuelva.', 'info');
+  }
+}
+
+async function onWake(ms) {
+  applog.log('reposo', `La compu volvió después de ${Math.round(ms / 1000)} s.`);
+  const { serverId } = runner.state();
+  if (!runner.proc || !serverId) return;
+  // Al despertar, el WiFi tarda unos segundos en volver.
+  for (let i = 0; i < 12 && !(await publicIp()); i++) await new Promise((r) => setTimeout(r, 3000));
+  if (!runner.proc || runner.state().serverId !== serverId) return;
+  const meta = await store.get(serverId).catch(() => null);
+  if (meta && meta.shared) {
+    const [lock, me] = await Promise.all([shared.lockInfo(meta).catch(() => null), shared.me()]);
+    if (lock && lock.machineId !== me.id) {
+      notify('Otro prendió el server', `${lock.host} prendió ${meta.name} mientras tu compu dormía. Apago el tuyo; tu versión queda guardada en el Historial.`);
+      await stopServer();
+      return;
+    }
+    shared.beatNow(serverId);
+  }
+  runner.pushLine(`La compu estuvo dormida ${ms > 90000 ? `${Math.round(ms / 60000)} minutos` : `${Math.round(ms / 1000)} segundos`}. Reconecto el túnel…`, 'info');
+  await tunnel.restart().catch(() => {});
+  notify('La compu estaba dormida', 'El server sigue prendido y reconecté el túnel. Para jugar sin cortes, no cierres la tapa.');
 }
 
 // ---------- Ciclo de vida del server ----------
@@ -227,11 +396,13 @@ async function resumeAfterRestart(id) {
     if (!restarting) return;
     restarting.resumed = true;
     const prep = meta ? await features.beforeStart(meta) : { trial: null, notes: [] };
+    if (meta) await prepareVoice(meta, meta.shared ? await shared.tunnelSecret(meta) : null).catch(() => {});
     await runner.start(id, { trial: prep.trial });
     features.afterStart(prep.notes);
     if (meta) activity.log(meta, reason === 'crash' ? 'auto-restart' : 'restart').catch(() => {});
   } catch (err) {
     restarting = null;
+    applog.log('server', `No se pudo volver a prender: ${err.message}`);
     tunnel.stop();
     afterStop(id);
     notify('Bloque', `No se pudo volver a prender el server: ${err.message}`);
@@ -242,6 +413,7 @@ async function resumeAfterRestart(id) {
 // Si el server es compartido, después se sube a la carpeta compartida y se
 // libera para que lo pueda prender otro.
 function afterStop(id) {
+  savingWorld++;
   pendingWork = pendingWork
     .then(async () => {
       const meta = await store.get(id).catch(() => null);
@@ -267,16 +439,22 @@ function afterStop(id) {
         }
       }
     })
-    .catch(() => {});
+    .catch((err) => applog.log('guardar', err && err.message))
+    .finally(() => {
+      savingWorld--;
+      refreshAwake();
+    });
 }
 
 async function onRunnerState(state) {
   send('runner:state', state);
   updateTray();
+  refreshAwake();
   const ended = state.status === 'stopped' || state.status === 'crashed';
   if (state.status === 'running') onServerReady(state.serverId);
   if (ended) {
     monitor.stop();
+    if (state.status === 'crashed') applog.log('server', `Se cayó ${state.serverId}: ${runner.crashReason || 'sin motivo conocido'}`);
     const meta = await store.get(state.serverId).catch(() => null);
     if (!(restarting && restarting.id === state.serverId && !restarting.resumed)) features.onEnded(state.serverId, state.status).catch(() => {});
     // Se cayó el server que se estaba volviendo a prender: cuenta como una caída
@@ -287,7 +465,7 @@ async function onRunnerState(state) {
       if (meta) {
         activity.log(meta, 'crash').catch(() => {});
         discord(meta, `⚠️ **${meta.name}** se cerró con un error. Lo vuelvo a prender…`);
-        notify('El server se cayó', `${meta.name} se cerró con un error. Bloque lo está volviendo a prender.`);
+        notify('El server se cayó', runner.crashReason ? `${meta.name}: ${runner.crashReason} Lo estoy volviendo a prender.` : `${meta.name} se cerró con un error. Bloque lo está volviendo a prender.`);
       }
     }
     if (restarting && restarting.id === state.serverId) {
@@ -300,7 +478,7 @@ async function onRunnerState(state) {
         const crashed = state.status === 'crashed';
         activity.log(meta, crashed ? 'crash' : 'stop').catch(() => {});
         discord(meta, crashed ? `🔴 **${meta.name}** se cerró con un error.` : `⚫ **${meta.name}** se apagó.`);
-        if (crashed) notify('El server se cerró', `${meta.name} se cerró con un error. Mirá la consola o tocá "Diagnosticar".`);
+        if (crashed) notify('El server se cerró', runner.crashReason ? `${meta.name}: ${runner.crashReason}` : `${meta.name} se cerró con un error. Mirá la consola o tocá "Diagnosticar".`);
       }
     }
   }
@@ -372,7 +550,8 @@ async function pollShared() {
     const status = await shared.status(meta).catch(() => null);
     if (!status) continue;
     next[meta.id] = status;
-    if (status.available) folders.push(meta.shared.folder);
+    // Entre compus directas no se comparte la app: se actualiza desde GitHub.
+    if (status.available && !meta.shared.p2p) folders.push(meta.shared.folder);
     const before = sharedStatuses[meta.id];
     if (!before || !settings.get().notifyShared) continue;
     const otherNow = status.host && !status.hostIsMe ? status.host : null;
@@ -474,8 +653,11 @@ async function addressFor(meta) {
   if (isRunning(meta.id) && t.address) return t.address;
   if (meta.shared) {
     const status = sharedStatuses[meta.id] || (await shared.status(meta).catch(() => null));
-    if (status && status.hasTunnel && status.address) return status.address;
+    if (status && status.address && (status.hasTunnel || (status.host && !status.hostIsMe))) return status.address;
   }
+  const conn = connectionOf(meta);
+  if (conn.mode === 'propia') return conn.own;
+  if (conn.mode !== 'playit') return conn.duckdns ? ddns.aliasFor(conn.duckdns.domain, meta.port) : null;
   return t.address || null;
 }
 
@@ -515,6 +697,11 @@ function registerIpc() {
   handle('servers:delete', async (id) => {
     if (isRunning(id)) throw new Error('Apagá el server antes de borrarlo.');
     // Va a la papelera, así el mundo se puede recuperar si fue un error.
+    const doomed = await store.get(id).catch(() => null);
+    if (doomed && doomed.shared && doomed.shared.p2p) {
+      await p2p.leave(doomed.shared.sharedId);
+      await shell.trashItem(p2p.folder(doomed.shared.sharedId)).catch(() => {});
+    }
     await shell.trashItem(store.dir(id));
   });
   handle('servers:openFolder', async (id, sub) => {
@@ -844,6 +1031,10 @@ function registerIpc() {
     if (!fix) return null;
     if (fix.kind === 'ram') return mutate(id, () => store.update(id, { ramMb: fix.ramMb }));
     if (fix.kind === 'props') return mutate(id, () => store.setProps(id, fix.props));
+    if (fix.kind === 'update-build') {
+      requireStopped(id, 'actualizarlo');
+      return mutate(id, () => store.updateBuild(id, (p) => send('install:progress', p)));
+    }
     if (fix.kind === 'command') return runner.sendCommand(fix.command);
     if (fix.kind === 'retry-tunnel') return retryTunnel();
     if (fix.kind === 'reinstall-java') {
@@ -876,6 +1067,10 @@ function registerIpc() {
       extras: extras || {},
       onProgress: (p) => send('install:progress', p),
     });
+    if (extras && extras.forGroup && meta.shared) {
+      const me = await shared.me();
+      await writeGroupExtras(meta.shared.folder, extras, { by: await myShortName(), machineId: me.id }).catch((err) => applog.log('extras', err.message));
+    }
     activity.log(meta, 'client').catch(() => {});
     return result;
   });
@@ -889,6 +1084,69 @@ function registerIpc() {
   handle('tunnel:cancelLink', () => tunnel.cancelLink());
   handle('tunnel:unlink', () => tunnel.unlink());
   handle('tunnel:retry', () => retryTunnel());
+
+  // Conexión: cómo entran los amigos, nombre propio, puerto.
+  handle('connection:set', async (id, patch) => {
+    const meta = await store.get(id);
+    const conn = connectionOf(meta);
+    if (patch.mode !== undefined) {
+      if (!['playit', 'directo', 'tailscale', 'propia'].includes(patch.mode)) throw new Error('Forma de conexión inválida.');
+      conn.mode = patch.mode;
+    }
+    if (patch.own !== undefined) {
+      const own = String(patch.own).trim().replace(/^https?:\/\//, '');
+      if (own && !/^[A-Za-z0-9.-]{1,253}(:\d{1,5})?$/.test(own)) throw new Error('Escribí la dirección así: miserver.com o 190.1.2.3:25565.');
+      conn.own = own;
+    }
+    if (conn.mode === 'propia' && !conn.own) throw new Error('Escribí la dirección por la que entran tus amigos.');
+    if (patch.duckdns !== undefined) {
+      const domain = ddns.cleanDomain(patch.duckdns && patch.duckdns.domain);
+      if (!patch.duckdns || !String(patch.duckdns.domain || '').trim()) conn.duckdns = null;
+      else if (!domain) throw new Error('Ese nombre de DuckDNS no es válido: solo letras, números y guiones.');
+      else {
+        // Sin escribir el token de nuevo, se mantiene el que estaba.
+        const token = String(patch.duckdns.token || '').trim() || (conn.duckdns && conn.duckdns.token) || '';
+        if (!ddns.validToken(token)) throw new Error('Pegá el token que aparece arriba en duckdns.org (tiene 36 letras y números con guiones).');
+        conn.duckdns = { domain, token };
+      }
+      ddnsDone = '';
+    }
+    if (patch.port !== undefined && Number(patch.port) !== meta.port) {
+      requireStopped(id, 'cambiar el puerto');
+      const port = Number(patch.port);
+      if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('El puerto va de 1024 a 65535 (el normal es 25565).');
+      await mutate(id, async () => {
+        await store.setProps(id, { 'server-port': port });
+        await store.setFlags(id, { port });
+      });
+    }
+    const saved = await store.setFlags(id, { connection: conn });
+    if (isRunning(id)) {
+      await tunnel.stop();
+      startTunnel(saved, saved.shared ? await shared.tunnelSecret(saved) : null);
+    }
+    return saved;
+  });
+  // ¿Se puede entrar directo a esta casa? (Solo mira, no abre nada.)
+  handle('connection:probe', async () => {
+    const link = new DirectLink();
+    const mine = await publicIp();
+    try {
+      await link.locate();
+    } catch (err) {
+      return { ok: false, text: err.message };
+    }
+    const external = await link.externalIp();
+    if (privateIp(external) || (mine && external !== mine)) return { ok: false, text: 'Tu proveedor de internet usa CGNAT: no se puede entrar directo. Usá playit o Tailscale.' };
+    return { ok: true, text: 'Tu router deja entrar directo: es la opción con menos ping.' };
+  });
+  handle('connection:newAddress', async (id) => {
+    const meta = await store.get(id);
+    return tunnel.newAddress(meta.shared ? await shared.tunnelSecret(meta) : null);
+  });
+  handle('app:log', async () => {
+    if (applog.path() && fs.existsSync(applog.path())) await shell.showItemInFolder(applog.path());
+  });
 
   handle('shared:status', async (id) => shared.status(await store.get(id)));
   handle('shared:statuses', () => sharedStatuses);
@@ -910,7 +1168,58 @@ function registerIpc() {
     pollShared().catch(() => {});
     return meta;
   });
+  // Sin carpeta en la nube: directo entre las compus.
+  handle('shared:shareDirect', async (id, { includeTunnel } = {}) => {
+    requireStopped(id, 'compartirlo');
+    const before = await store.get(id);
+    if (before.shared && before.shared.p2p) throw new Error('Este server ya se comparte directo.');
+    await p2p.start((received, total) => send('install:progress', { step: 'p2p', received, total }));
+    let meta;
+    if (before.shared) {
+      // Pasa el grupo de la carpeta de antes a la de Bloque. La vieja no se toca.
+      const status = await shared.status(before);
+      if (!status || !status.available) throw new Error('No encuentro la carpeta compartida de ahora en esta compu.');
+      if (status.host && !status.hostIsMe) throw new Error(`Lo tiene prendido ${status.host}. Pasalo cuando lo apague.`);
+      await shared.pull(before);
+      const { sharedId, folder } = before.shared;
+      const target = p2p.folder(sharedId);
+      if (fs.existsSync(path.join(target, 'bloque-compartido.json'))) throw new Error('Ya hay una copia directa de este grupo en esta compu.');
+      await fs.promises.cp(folder, target, { recursive: true, mode: fs.constants.COPYFILE_FICLONE, filter: (src) => !['bloque-app', 'prendido.json', '.DS_Store'].includes(path.basename(src)) });
+      const fresh = await store.get(id);
+      meta = await store.setFlags(id, { shared: { ...fresh.shared, folder: target, p2p: true } });
+      await p2p.create(sharedId, meta.name);
+    } else {
+      const sharedId = require('crypto').randomUUID();
+      const target = p2p.folder(sharedId);
+      await fs.promises.mkdir(target, { recursive: true });
+      const own = includeTunnel ? await tunnel.secret() : null;
+      meta = await shared.share(id, target, { tunnelSecret: own, address: own ? tunnel.state().baseAddress : null, sharedId, p2p: true });
+      await p2p.create(sharedId, meta.name);
+    }
+    activity.log(meta, 'share').catch(() => {});
+    pollShared().catch(() => {});
+    return meta;
+  });
+  handle('p2p:state', () => p2p.state());
+  handle('p2p:invite', async (id) => {
+    const meta = await store.get(id);
+    return p2p.invite(meta.shared && meta.shared.sharedId);
+  });
+  handle('p2p:cancel', async (sharedId) => {
+    const group = p2p.data.groups[sharedId];
+    if (!group || group.joined) throw new Error('Ese grupo ya está sumado.');
+    await p2p.leave(sharedId);
+    await shell.trashItem(p2p.folder(sharedId)).catch(() => {});
+    send('p2p:state', p2p.state());
+  });
   handle('shared:joinByCode', async (code) => {
+    const direct = parseCode(code);
+    if (direct) {
+      const already = (await store.list()).find((s) => s.shared && s.shared.sharedId === direct.sharedId);
+      if (already) throw new Error(`Ya tenés este server: "${already.name}".`);
+      await p2p.join(code, (received, total) => send('install:progress', { step: 'p2p', received, total }));
+      return { pending: true };
+    }
     const meta = await shared.joinByCode(code);
     activity.log(meta, 'join-shared').catch(() => {});
     pollShared().catch(() => {});
@@ -950,7 +1259,8 @@ async function retryTunnel() {
   const meta = await store.get(serverId);
   const sharedSecret = meta.shared ? await shared.tunnelSecret(meta) : null;
   await tunnel.stop();
-  await tunnel.start(meta.port, undefined, { sharedSecret, bedrockPort: meta.bedrock ? tools.BEDROCK_PORT : null });
+  await startTunnel(meta, sharedSecret);
+  if (tunnel.state().status === 'error') throw new Error(tunnel.state().error);
 }
 
 async function startServer(id) {
@@ -959,20 +1269,28 @@ async function startServer(id) {
   if (runner.proc) throw new Error(runner.state().serverId === id ? 'Ese server ya está prendido.' : 'Ya hay otro server prendido. Apagalo primero.');
   if (!meta.shared) {
     const prep = await features.beforeStart(meta);
+    await prepareVoice(meta, null).catch(() => {});
     await runner.start(id, { trial: prep.trial });
     features.afterStart(prep.notes);
     startTunnel(meta);
   } else {
     // Server compartido: se toma, se trae lo último y recién ahí se prende.
+    let alone = false;
+    if (meta.shared.p2p) {
+      const live = await p2p.prepare(meta.shared.sharedId);
+      alone = live.members > 1 && !live.peers;
+    }
     await shared.acquire(meta);
     try {
       send('shared:changed', { serverId: id, status: 'downloading' });
       meta = await shared.pull(meta, (p) => send('shared:changed', { serverId: id, status: 'downloading', ...p }));
       send('shared:changed', { serverId: id, status: 'ready' });
       const prep = await features.beforeStart(meta);
+      await prepareVoice(meta, await shared.tunnelSecret(meta)).catch(() => {});
       await runner.start(id, { trial: prep.trial });
       features.afterStart(prep.notes);
       shared.startHeartbeat(meta, () => ({ players: runner.state().players }));
+      if (alone) runner.pushLine('Ninguna otra compu del grupo está conectada: uso la última versión que hay en esta. Si alguien jugó después, las dos versiones quedan en el Historial.', 'info');
     } catch (err) {
       await shared.release(meta).catch(() => {});
       send('shared:changed', { serverId: id, status: 'ready' });
@@ -1024,6 +1342,11 @@ function createWindow() {
   });
   win.loadFile(path.join(__dirname, '..', 'renderer', 'index.html'));
   win.webContents.on('did-finish-load', applyZoom);
+  // Si la ventana se rompe, se vuelve a cargar: el server sigue prendido igual.
+  win.webContents.on('render-process-gone', (_e, details) => {
+    applog.log('ventana', `Se cerró la ventana: ${details.reason}`);
+    if (!appQuitting && details.reason !== 'clean-exit') setTimeout(() => win && !win.isDestroyed() && win.webContents.reload(), 1000);
+  });
   // La ventana solo muestra la interfaz de la app: cualquier enlace o intento
   // de navegar a otro lado se bloquea. (El mapa va en un iframe y navega solo adentro.)
   win.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
@@ -1241,7 +1564,10 @@ async function passGate() {
 }
 
 app.whenReady().then(async () => {
+  if (!onlyOne) return;
   const dataDir = app.getPath('userData');
+  applog.init(dataDir);
+  applog.log('app', `Bloque ${app.getVersion()} en ${process.platform}-${process.arch}`);
   github = new GithubAccess({ dataDir });
   if (!(await passGate())) {
     app.exit(0);
@@ -1261,7 +1587,36 @@ app.whenReady().then(async () => {
   worlds = new Worlds(store, runner);
   updater = new Updater({ app, dataDir, settings, machine: () => shared.me(), github });
   await settings.load();
+  p2p = new P2P({ dataDir, machine: () => shared.me() });
+  await p2p.load();
+  shared.p2p = p2p;
+  p2p.on('state', (state) => send('p2p:state', state));
+  p2p.on('member', ({ sharedId, name }) => {
+    store.list().then((list) => {
+      const meta = list.find((s) => s.shared && s.shared.sharedId === sharedId);
+      notify(`${name} se sumó al grupo`, meta ? meta.name : 'Bloque');
+    });
+  });
+  let joining = false;
+  p2p.on('ready', async (sharedId) => {
+    if (joining) return;
+    joining = true;
+    try {
+      const meta = await shared.join(p2p.folder(sharedId), { p2p: true });
+      await p2p.markJoined(sharedId, meta.name);
+      activity.log(meta, 'join-shared').catch(() => {});
+      send('p2p:joined', { serverId: meta.id, name: meta.name });
+      notify('Ya tenés el server', `${meta.name} está listo: lo podés prender cuando quieras.`);
+    } catch (err) {
+      applog.log('directo', `Todavía no se pudo sumar: ${err.message}`);
+    } finally {
+      joining = false;
+    }
+  });
   await tunnel.init();
+  awake = new Awake({ powerSaveBlocker, powerMonitor });
+  awake.on('sleep', onSleep);
+  awake.on('wake', (ms) => onWake(ms).catch(() => {}));
   features = createFeatures({
     store,
     runner,
@@ -1286,6 +1641,7 @@ app.whenReady().then(async () => {
     discord,
     pushChat,
     lanAddress,
+    startTunnel,
     sharedStatuses: () => sharedStatuses,
   });
 
@@ -1335,10 +1691,26 @@ app.whenReady().then(async () => {
     features.onSample(sample);
   });
 
+  let lastTunnel = '';
+  let lastVoice = null;
+  tunnel.on('log', (text) => {
+    if (/error|warn|fail/i.test(text)) applog.log('playit', text.trim());
+  });
   tunnel.on('state', async (state) => {
     send('tunnel:state', state);
-    maybeCheck();
+    // Solo vuelve a comprobar cuando cambia algo que importa.
+    const key = [state.mode, state.status, state.baseAddress, state.publicPort].join('|');
+    if (key !== lastTunnel) {
+      lastTunnel = key;
+      applog.log('tunel', `${state.mode}: ${state.status}${state.error ? ` (${state.error})` : ''}`);
+      maybeCheck();
+    }
     updateTray();
+    updateName(state).catch(() => {});
+    if (state.voiceAddress !== lastVoice) {
+      lastVoice = state.voiceAddress;
+      onVoiceAddress(state.voiceAddress).catch(() => {});
+    }
     // Guarda la dirección del túnel compartido para mostrarla aunque esté apagado.
     const { serverId } = runner.state();
     if (state.status === 'online' && state.address && serverId && runner.proc) {
@@ -1362,17 +1734,20 @@ app.whenReady().then(async () => {
   settings.on('change', (values) => {
     send('settings:changed', values);
     applyZoom();
+    refreshAwake();
   });
 
   registerIpc();
   features.register(handle);
   features.startup().catch(() => {});
+  if (Object.keys(p2p.data.groups).length) p2p.start().catch((err) => applog.log('directo', err.message));
   setInterval(() => features.tick().catch(() => {}), AUTOMATION_MS);
   buildMenu();
   createWindow();
   if (gateWin) gateWin.destroy();
   createTray();
   setInterval(() => automationTick().catch(() => {}), AUTOMATION_MS);
+  setInterval(() => publicWatch().catch(() => {}), 60000);
   sharedLoop().catch(() => {});
   setInterval(() => sharedLoop().catch(() => {}), SHARED_POLL_MS);
   app.on('activate', showWindow);
@@ -1382,7 +1757,7 @@ app.whenReady().then(async () => {
 let quitting = false;
 app.on('before-quit', (event) => {
   appQuitting = true;
-  if (quitting || !runner || (!runner.proc && !tunnel.proc && !backups.busy.size && !(features && features.pool.state().length))) {
+  if (quitting || !runner || (!runner.proc && !tunnel.proc && !tunnel.direct && !savingWorld && !(p2p && p2p.proc) && !backups.busy.size && !(features && features.pool.state().length))) {
     if (features && !quitting) features.shutdown().catch(() => {});
     return;
   }
@@ -1391,6 +1766,10 @@ app.on('before-quit', (event) => {
   restarting = null;
   Promise.allSettled([runner.stop(), tunnel.stop(), features ? features.shutdown() : null])
     .then(() => pendingWork)
+    .then(() => p2p && p2p.flush())
+    .catch(() => {})
+    .then(() => p2p && p2p.stop())
+    .catch(() => {})
     .then(() => app.quit());
 });
 

@@ -13,6 +13,7 @@ const { minecraftDir } = require('./world');
 // con un archivo por compu para que nunca escriban dos el mismo. En un server
 // de una sola compu, en la carpeta de datos de la app.
 
+const PHOTO_RE = /\.(png|jpe?g|webp)$/i;
 const PRESENCE_STALE_MS = 3 * 60 * 1000;
 
 async function readJson(file) {
@@ -253,13 +254,15 @@ class Community {
 
   // Copia a la galería las capturas nuevas. `alsoDefault`: también las de la
   // carpeta común del juego, tomadas mientras este server estaba prendido.
-  async collectPhotos(meta, { since = 0, alsoDefault = false } = {}) {
+  // (defaultSince: cuándo se prendió; las de antes son de otros mundos).
+  async collectPhotos(meta, { since = 0, defaultSince = null } = {}) {
     const me = await this.machine();
     const target = this.photosDir(meta);
-    const dirs = this.screenshotDirs(meta);
-    if (alsoDefault) dirs.push(path.join(minecraftDir(), 'screenshots'));
-    let added = 0;
-    for (const dir of dirs) {
+    const dirs = this.screenshotDirs(meta).map((dir) => [dir, since]);
+    if (defaultSince) dirs.push([path.join(minecraftDir(), 'screenshots'), Math.max(since, defaultSince)]);
+    const added = [];
+    if (!this.photoSeen) this.photoSeen = new Set();
+    for (const [dir, from] of dirs) {
       let names = [];
       try {
         names = await fs.promises.readdir(dir);
@@ -269,30 +272,76 @@ class Community {
       for (const name of names) {
         if (!/\.png$/i.test(name)) continue;
         const file = path.join(dir, name);
+        const seenKey = `${meta.id}:${from}:${file}`;
+        if (this.photoSeen.has(seenKey)) continue;
         const stat = await fs.promises.stat(file).catch(() => null);
-        if (!stat || stat.mtimeMs < since) continue;
+        // Recién sacada: puede no haber terminado de escribirse.
+        if (!stat || !stat.size || Date.now() - stat.mtimeMs < 800) continue;
+        this.photoSeen.add(seenKey);
+        if (stat.mtimeMs < from) continue;
         const dest = path.join(target, `${me.id.slice(0, 8)}-${name}`);
         if (fs.existsSync(dest)) continue;
         await fs.promises.mkdir(target, { recursive: true });
         await fs.promises.copyFile(file, dest);
         await fs.promises.utimes(dest, stat.atime, stat.mtime).catch(() => {});
-        added++;
+        added.push(dest);
       }
     }
     return added;
   }
 
-  async photos(meta, { thumb } = {}) {
-    const dir = this.photosDir(meta);
-    let names = [];
+  // Fotos elegidas a mano (no hace falta que sean capturas del juego).
+  async addPhotos(meta, files) {
+    const me = await this.machine();
+    const target = this.photosDir(meta);
+    await fs.promises.mkdir(target, { recursive: true });
+    const added = [];
+    for (const file of files) {
+      const ext = path.extname(file).toLowerCase();
+      if (!PHOTO_RE.test(file)) continue;
+      const base = path.basename(file, path.extname(file)).normalize('NFD').replace(/[^\w-]+/g, '_').slice(0, 40) || 'foto';
+      const dest = path.join(target, `${me.id.slice(0, 8)}-${Date.now()}-${base}${ext}`);
+      await fs.promises.copyFile(file, dest);
+      added.push(dest);
+    }
+    if (!added.length) throw new Error('Elegí fotos .png, .jpg o .webp.');
+    return added;
+  }
+
+  // Copias livianas que llegaron al instante. Cuando la carpeta compartida
+  // termina de sincronizar, se muestra la original.
+  instantDir(meta) {
+    return path.join(this.dataDir, 'fotos-al-instante', meta.id);
+  }
+
+  async saveInstant(meta, { header, jpeg }) {
+    const stem = header.name.replace(/\.[^.]+$/, '');
+    const dir = this.instantDir(meta);
+    const file = path.join(dir, `${stem}.jpg`);
+    if (fs.existsSync(file) || (await this.photoNames(this.photosDir(meta))).some((n) => n.replace(/\.[^.]+$/, '') === stem)) return null;
+    await fs.promises.mkdir(dir, { recursive: true });
+    await fs.promises.writeFile(file, jpeg);
+    return file;
+  }
+
+  async photoNames(dir) {
     try {
-      names = (await fs.promises.readdir(dir)).filter((n) => /\.png$/i.test(n));
+      return (await fs.promises.readdir(dir)).filter((n) => PHOTO_RE.test(n) && !n.startsWith('.'));
     } catch {
       return [];
     }
+  }
+
+  async photos(meta, { thumb } = {}) {
+    const main = this.photosDir(meta);
+    const instant = this.instantDir(meta);
+    const names = await this.photoNames(main);
+    const stems = new Set(names.map((n) => n.replace(/\.[^.]+$/, '')));
+    const files = names.map((name) => [main, name]);
+    for (const name of await this.photoNames(instant)) if (!stems.has(name.replace(/\.[^.]+$/, ''))) files.push([instant, name]);
     const computers = await this.computers(meta);
     const list = [];
-    for (const name of names) {
+    for (const [dir, name] of files) {
       const stat = await fs.promises.stat(path.join(dir, name)).catch(() => null);
       if (!stat) continue;
       const owner = computers.find((c) => name.startsWith(c.id.slice(0, 8)));
@@ -304,8 +353,9 @@ class Community {
   }
 
   photoPath(meta, name) {
-    if (!/^[\w.-]+\.png$/i.test(name)) throw new Error('Foto inválida.');
-    return path.join(this.photosDir(meta), name);
+    if (!/^[\w. ()-]+$/.test(name) || !PHOTO_RE.test(name)) throw new Error('Foto inválida.');
+    const main = path.join(this.photosDir(meta), name);
+    return fs.existsSync(main) ? main : path.join(this.instantDir(meta), name);
   }
 }
 

@@ -35,6 +35,17 @@ App de escritorio para crear y hostear servers de Minecraft (Java Edition) y jug
 
 Ojo: en Minecraft 26 los mundos guardan las estadísticas en `players/stats`; desde esta versión Bloque las lee bien.
 
+### Novedades de la 0.5
+
+- **Sin cortes**: la compu no se duerme sola con el server prendido; si igual se duerme (tapa cerrada), guarda el mundo antes y al volver reconecta todo. El túnel se reconecta solo y se vigila cada minuto. Un solo Bloque por compu, cierre de servers huérfanos, motivo de cada caída en palabras simples y registro en `bloque.log`.
+- **Windows**: baja el agente correcto de playit (`playitd`, firmado y verificado por hash). Antes bajaba el programa de consola y el túnel nunca conectaba.
+- **Conexión** (botón Cambiar, al lado de la dirección): playit, directo por UPnP, Tailscale o dirección propia; nombre gratis con DuckDNS; puerto; pedir otra dirección a playit.
+- **Voz y mapas**: túnel UDP propio para Simple Voice Chat, y "Preparar mi Minecraft" instala los mods que acompañan a los plugins.
+- **Shaders**: el Sodium exacto que pide Iris, OpenGL, avisos de lo que no se pudo instalar, otros launchers y extras recomendados al grupo.
+- **Compartir sin Drive**: directo entre las compus con Syncthing (la app lo baja y lo verifica sola), con un código. Los de carpeta en la nube siguen andando y se pasan con "Pasar a directo".
+- **Fotos al instante** (cifradas, por ntfy.sh), subir fotos a mano, y a Discord si hay webhook.
+- **Mundo**: barra de ubicación, Nether cerrado y End cerrado. Diagnosticar avisa si hay un build nuevo de Paper.
+
 ### Solo para invitados y actualizaciones desde GitHub
 
 - **El código** está en el repo privado `Toinco/bloque`. Solo lo ve Thiago.

@@ -850,6 +850,8 @@ async function fillAppExtras() {
   $('app-remote').checked = Boolean(s.remoteStart);
   $('app-handoff').checked = s.acceptHandoff !== false;
   $('app-photos').checked = s.collectPhotos !== false;
+  $('app-instant').checked = s.instantPhotos !== false;
+  $('app-awake').checked = s.keepAwake !== false;
   $('app-beta').checked = s.updateChannel === 'beta';
   renderWeb(await run(() => api.call('web:state')));
 }
@@ -1147,7 +1149,7 @@ function bindFeatureEvents() {
 
   // Ajustes de la app
   segmented($('font-scale'), 'scale', (scale) => saveAppSetting({ fontScale: Number(scale) }));
-  const toggles = { 'app-contrast': 'highContrast', 'app-motion': 'reduceMotion', 'app-remote': 'remoteStart', 'app-handoff': 'acceptHandoff', 'app-photos': 'collectPhotos' };
+  const toggles = { 'app-contrast': 'highContrast', 'app-motion': 'reduceMotion', 'app-remote': 'remoteStart', 'app-handoff': 'acceptHandoff', 'app-photos': 'collectPhotos', 'app-instant': 'instantPhotos', 'app-awake': 'keepAwake' };
   for (const [id, key] of Object.entries(toggles)) $(id).addEventListener('change', (e) => saveAppSetting({ [key]: e.target.checked }));
   $('app-remote').addEventListener('change', () => run(() => api.call('remote:refresh')));
   $('app-tutorials').addEventListener('change', (e) => saveAppSetting({ tutorialsOff: !e.target.checked, ...(e.target.checked ? { tutorialsSeen: [] } : {}) }));
@@ -1212,6 +1214,7 @@ function bindFeatureEvents() {
 
 async function initFeatures() {
   bindFeatureEvents();
+  bindConnection();
   applyAccessibility(state.settings);
   extra.mcUpdate = await api.call('mc:update').catch(() => null);
   extra.tailscale = await api.call('tailscale:status').catch(() => null);
