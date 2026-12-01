@@ -1,0 +1,12 @@
+name: BloqueTexturas
+version: '1.0'
+main: me.bloque.texturas.BloqueTexturas
+api-version: '1.20'
+folia-supported: true
+author: Bloque
+description: Varios packs de texturas a la vez, y cada jugador elige cuáles usar. Manejado desde la app Bloque.
+commands:
+  texturas:
+    description: Elegí qué texturas del server querés usar.
+    usage: /texturas
+    aliases: [textura, textures]

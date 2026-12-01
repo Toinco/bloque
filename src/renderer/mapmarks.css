@@ -1,0 +1,133 @@
+/* Mapa: sin desenfocar lo de atrás (obliga a redibujar toda la ventana con cada
+   movimiento del mapa) y con las marcas. */
+.map-modal {
+  background: rgba(5, 7, 10, 0.92);
+  backdrop-filter: none;
+}
+
+.map-side {
+  padding: 12px 12px 12px 2px;
+}
+
+/* La página de atrás no se pinta mientras el mapa la tapa. */
+body:has(#modal-mapeditor:not([hidden])) .main {
+  visibility: hidden;
+}
+
+.mark-icons,
+.mark-picker {
+  display: flex;
+  gap: 6px;
+}
+
+.mark-icons {
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.mark-picker {
+  flex-direction: column;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+}
+
+.mark-icon {
+  width: 31px;
+  height: 31px;
+  padding: 0;
+  border: 2px solid transparent;
+  border-radius: 50%;
+  background: var(--mark);
+  font-size: 16px;
+  cursor: pointer;
+  opacity: 0.6;
+}
+
+.mark-icon:hover {
+  opacity: 1;
+}
+
+.mark-icon.active {
+  border-color: var(--text);
+  opacity: 1;
+}
+
+.mark-icon:focus-visible,
+.mark-item:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.mark-item {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 8px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: transparent;
+  color: inherit;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+
+.mark-item:hover {
+  background: var(--panel-2);
+}
+
+.mark-badge {
+  flex: 0 0 30px;
+  height: 30px;
+  border-radius: 50%;
+  font-size: 15px;
+  line-height: 30px;
+  text-align: center;
+}
+
+.mark-info {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.mark-info strong {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.mark-coord {
+  display: flex;
+  align-items: center;
+  flex: 1;
+  gap: 6px;
+  min-width: 0;
+}
+
+.mark-coord input {
+  min-width: 0;
+}
+
+.mark-photos {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
+
+.mark-photos:empty {
+  display: none;
+}
+
+.mark-photo-buttons {
+  flex-wrap: wrap;
+}
+
+.mark-photo-gone {
+  display: block;
+  padding: 8px;
+  color: var(--muted);
+  font-size: 0.72rem;
+}

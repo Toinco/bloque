@@ -198,12 +198,11 @@ async function loadModProfiles() {
 async function loadGroup() {
   const server = selected();
   if (!server) return;
-  const [overview, photos] = await Promise.all([run(() => api.call('group:overview', server.id)), run(() => api.call('group:photos', server.id))]);
+  const [overview] = await Promise.all([run(() => api.call('group:overview', server.id)), loadPhotos()]);
   if (state.selectedId !== server.id) return;
   renderVotes(overview && overview.votes);
   renderAgenda(overview ? overview.agenda : []);
   renderComputers(server, overview ? overview.computers : [], overview && overview.shared);
-  renderPhotos(photos || []);
   renderParty();
   fillWelcome(server);
   loadModLog();
@@ -300,23 +299,263 @@ async function wakeComputer(server, computer) {
   if (name) toast(`Mandé la señal para despertar la compu de ${shortName(name)}. Funciona si está en tu misma red y tiene "Wake-on-LAN" activado.`);
 }
 
-function renderPhotos(photos) {
+// La galería y sus grupos ("Ubicaciones copadas"). `picking` son las fotos
+// tildadas con "Elegir varias"; `saving`, las de la ventana de guardar.
+const PHOTO_PAGE = 60;
+const PRIVATE_GROUP = 'privadas';
+const gallery = { serverId: null, data: null, group: null, limit: PHOTO_PAGE, picking: null, saving: [], editing: null };
+
+async function loadPhotos() {
+  const server = selected();
+  if (!server) return;
+  if (gallery.serverId !== server.id) {
+    Object.assign(gallery, { serverId: server.id, data: null, group: null, limit: PHOTO_PAGE, picking: null, saving: [] });
+    renderPhotos();
+  }
+  const asked = { group: gallery.group, limit: gallery.limit };
+  const data = await run(() => api.call('group:photos', server.id, asked));
+  // Mientras cargaba se cambió de server o de grupo: ya no sirve.
+  if (!data || state.selectedId !== server.id || asked.group !== gallery.group || asked.limit !== gallery.limit) return;
+  gallery.data = data;
+  gallery.group = data.group; // null si otro lo borró
+  renderPhotos();
+}
+
+function showPhotoGroup(id) {
+  gallery.group = id;
+  gallery.limit = PHOTO_PAGE;
+  if (gallery.picking) gallery.picking = new Set();
+  return loadPhotos();
+}
+
+function photoGroupName(id) {
+  const group = gallery.data && gallery.data.groups.find((g) => g.id === id);
+  return group ? group.name : '';
+}
+
+function renderPhotos() {
+  const { data, group, picking } = gallery;
   const grid = $('photos-grid');
-  if (!photos.length) {
-    grid.replaceChildren(emptyRow('Todavía no hay fotos. Sacá una en el juego con F2.'));
+  const tab = (id, label, count) => {
+    const b = button(`${label} (${count})`, id === group ? 'active' : '', () => showPhotoGroup(id));
+    b.setAttribute('aria-pressed', String(id === group));
+    return b;
+  };
+  $('photo-groups').replaceChildren(
+    tab(null, 'Todas', data ? data.total : 0),
+    ...(data && data.privateCount ? [tab(PRIVATE_GROUP, '🔒 Privadas', data.privateCount)] : []),
+    ...(data ? data.groups.map((g) => tab(g.id, g.name, g.count)) : []),
+  );
+  const realGroup = group && group !== PRIVATE_GROUP;
+  $('photo-group-tools').hidden = !realGroup;
+  $('photos-more').hidden = !data || data.shown <= data.photos.length;
+  $('photos-pick').hidden = Boolean(picking) || !data || !data.photos.length;
+  $('photo-pick-bar').hidden = !picking;
+  $('photo-pick-out').hidden = !realGroup;
+  renderPickCount();
+  if (!data) {
+    grid.replaceChildren();
     return;
   }
-  grid.replaceChildren(
-    ...photos.slice(0, 60).map((p) => {
-      const b = el('button', 'photo');
-      b.type = 'button';
-      b.title = `${p.by ? `${shortName(p.by)} · ` : ''}${dateTime(p.at)}`;
-      if (p.thumb) b.append(img(p.thumb, 'photo-img'));
-      b.append(el('span', 'photo-meta', `${p.by ? shortName(p.by) : ''} ${timeAgo(p.at)}`.trim()));
-      b.addEventListener('click', () => run(() => api.call('group:openPhoto', selected().id, p.name)));
-      return b;
-    }),
+  if (!data.photos.length) {
+    grid.replaceChildren(emptyRow(group ? 'Este grupo está vacío. Andá a "Todas" y guardá fotos acá con el botón + de cada una.' : 'Todavía no hay fotos. Sacá una en el juego con F2.'));
+    return;
+  }
+  grid.replaceChildren(...data.photos.map(photoCard));
+}
+
+function photoCard(p) {
+  const card = el('div', 'photo');
+  const open = el('button', 'photo-open');
+  open.type = 'button';
+  open.title = `${p.by ? `${shortName(p.by)} · ` : ''}${dateTime(p.at)}`;
+  if (p.thumb) open.append(img(p.thumb, 'photo-img'));
+  const who = p.private ? '🔒 Solo vos ·' : p.by ? shortName(p.by) : '';
+  open.append(el('span', 'photo-meta', `${who} ${timeAgo(p.at)}`.trim()));
+  card.append(open);
+  card.classList.toggle('private', p.private);
+  const { picking } = gallery;
+  if (picking) {
+    const paint = () => {
+      card.classList.toggle('picked', picking.has(p.name));
+      open.setAttribute('aria-pressed', String(picking.has(p.name)));
+    };
+    paint();
+    open.addEventListener('click', () => {
+      if (!picking.delete(p.name)) picking.add(p.name);
+      paint();
+      renderPickCount();
+    });
+    return card;
+  }
+  open.addEventListener('click', () => run(() => api.call('group:openPhoto', selected().id, p.name)));
+  if (p.mine) {
+    const lock = button(p.private ? '🔒' : '🔓', 'photo-lock', () => setPrivate([p.name], !p.private, lock));
+    lock.title = p.private ? 'Es privada: la ves solo vos. Tocá para mostrarla a todos' : 'La ven todos. Tocá para hacerla privada';
+    lock.setAttribute('aria-label', lock.title);
+    card.append(lock);
+  }
+  if (p.private) return card;
+  const saved = p.groups.map(photoGroupName).join(', ');
+  const save = button(p.groups.length ? '✓' : '+', `photo-save${p.groups.length ? ' saved' : ''}`, () => openPhotoSave([p.name]));
+  save.title = saved ? `Guardada en: ${saved}` : 'Guardar en un grupo';
+  save.setAttribute('aria-label', save.title);
+  card.append(save);
+  return card;
+}
+
+async function setPrivate(names, on, trigger) {
+  const { serverId } = gallery;
+  const one = names.length === 1;
+  if (!on) {
+    const ok = await confirmDialog({ title: one ? '¿Mostrar la foto a todos?' : '¿Mostrar las fotos a todos?', text: `${one ? 'La' : 'Las'} van a ver todos los del grupo.`, okLabel: 'Mostrar a todos' });
+    if (!ok) return;
+  }
+  if (trigger) trigger.disabled = true;
+  const count = await run(() => api.call('group:setPhotosPrivate', serverId, names, on));
+  if (trigger) trigger.disabled = false;
+  if (!count) return;
+  if (gallery.picking) gallery.picking = null;
+  await loadPhotos();
+  if (on) toast(count === 1 ? 'Foto privada: ahora la ves solo vos, en esta compu.' : `${count} fotos privadas: ahora las ves solo vos, en esta compu.`);
+  else toast(count === 1 ? 'Ahora la ven todos.' : 'Ahora las ven todos.');
+}
+
+// Las elegidas que son mías y todavía ven todos.
+function pickedPublicMine() {
+  if (!gallery.picking || !gallery.data) return [];
+  return gallery.data.photos.filter((p) => gallery.picking.has(p.name) && p.mine && !p.private).map((p) => p.name);
+}
+
+function renderPickCount() {
+  const count = gallery.picking ? gallery.picking.size : 0;
+  $('photo-pick-count').textContent = !count ? 'Tocá las fotos que quieras' : count === 1 ? '1 foto elegida' : `${count} fotos elegidas`;
+  $('photo-pick-save').disabled = !count;
+  $('photo-pick-out').disabled = !count;
+  // Solo si todas las elegidas son mías.
+  $('photo-pick-private').disabled = !count || pickedPublicMine().length !== count;
+}
+
+function setPicking(on) {
+  gallery.picking = on ? new Set() : null;
+  renderPhotos();
+}
+
+function openPhotoSave(names) {
+  gallery.saving = names;
+  $('photo-save-title').textContent = names.length === 1 ? 'Guardar foto en…' : `Guardar ${names.length} fotos en…`;
+  $('photo-save-name').value = '';
+  renderPhotoSave();
+  openModal('modal-photo-save');
+}
+
+function renderPhotoSave() {
+  const { data, saving } = gallery;
+  const photos = data.photos.filter((p) => saving.includes(p.name));
+  $('photo-save-list').replaceChildren(
+    ...(data.groups.length
+      ? data.groups.map((g) => {
+          const row = el('label', 'check-row');
+          const box = el('input');
+          box.type = 'checkbox';
+          const inside = photos.filter((p) => p.groups.includes(g.id)).length;
+          box.checked = inside > 0 && inside === photos.length;
+          box.indeterminate = inside > 0 && inside < photos.length;
+          box.addEventListener('change', async () => {
+            box.disabled = true;
+            const ok = await putInGroup(g.id, saving, box.checked);
+            box.disabled = false;
+            if (ok === undefined) renderPhotoSave();
+          });
+          row.append(box, el('span', '', g.name));
+          return row;
+        })
+      : [el('p', 'muted small', 'Todavía no hay grupos. Creá el primero acá abajo.')]),
   );
+}
+
+async function putInGroup(groupId, names, on) {
+  const ok = await run(() => api.call('photoGroups:set', gallery.serverId, groupId, names, on));
+  if (ok === undefined) return undefined;
+  // La lista abierta queda al día sin esperar a que se recargue la galería.
+  for (const p of gallery.data.photos) {
+    if (names.includes(p.name)) p.groups = on ? [...new Set([...p.groups, groupId])] : p.groups.filter((id) => id !== groupId);
+  }
+  return ok;
+}
+
+async function createInSave(event) {
+  event.preventDefault();
+  const submit = event.submitter || $('photo-save-form').querySelector('button');
+  submit.disabled = true;
+  const created = await run(() => api.call('photoGroups:create', gallery.serverId, $('photo-save-name').value));
+  if (created) {
+    gallery.data.groups.push({ ...created, count: 0 });
+    $('photo-save-name').value = '';
+    await putInGroup(created.id, gallery.saving, true);
+    renderPhotoSave();
+  }
+  submit.disabled = false;
+}
+
+// Crear un grupo vacío o cambiarle el nombre al que se está viendo.
+function openPhotoGroup(id) {
+  gallery.editing = id;
+  $('photo-group-title').textContent = id ? 'Cambiar nombre' : 'Nuevo grupo de fotos';
+  $('photo-group-ok').textContent = id ? 'Guardar' : 'Crear';
+  $('photo-group-name').value = id ? photoGroupName(id) : '';
+  openModal('modal-photo-group');
+}
+
+async function savePhotoGroup(event) {
+  event.preventDefault();
+  const id = gallery.editing;
+  const name = $('photo-group-name').value;
+  $('photo-group-ok').disabled = true;
+  const done = await run(() => (id ? api.call('photoGroups:rename', gallery.serverId, id, name) : api.call('photoGroups:create', gallery.serverId, name)));
+  $('photo-group-ok').disabled = false;
+  if (!done) return;
+  closeModal('modal-photo-group');
+  if (!id) setPicking(false);
+  await showPhotoGroup(done.id);
+}
+
+async function removePhotoGroup() {
+  const { group: id, serverId } = gallery;
+  const ok = await confirmDialog({ title: `Borrar "${photoGroupName(id)}"`, text: 'Se borra el grupo para todos. Las fotos no se borran: siguen en "Todas".', okLabel: 'Borrar grupo', tone: 'red' });
+  if (!ok) return;
+  if (await run(() => api.call('photoGroups:remove', serverId, id))) await showPhotoGroup(null);
+}
+
+function bindPhotoGroups() {
+  $('photos-pick').addEventListener('click', () => setPicking(true));
+  $('photo-pick-private').addEventListener('click', (e) => setPrivate(pickedPublicMine(), true, e.currentTarget));
+  $('photo-pick-cancel').addEventListener('click', () => setPicking(false));
+  $('photo-pick-save').addEventListener('click', () => openPhotoSave([...gallery.picking]));
+  $('photo-pick-out').addEventListener('click', async () => {
+    const names = [...gallery.picking];
+    if ((await putInGroup(gallery.group, names, false)) === undefined) return;
+    setPicking(false);
+    await loadPhotos();
+    toast(names.length === 1 ? 'Foto sacada del grupo.' : `${names.length} fotos sacadas del grupo.`);
+  });
+  $('photo-group-new').addEventListener('click', () => openPhotoGroup(null));
+  $('photo-group-rename').addEventListener('click', () => openPhotoGroup(gallery.group));
+  $('photo-group-remove').addEventListener('click', removePhotoGroup);
+  $('photo-group-form').addEventListener('submit', savePhotoGroup);
+  $('photo-group-cancel').addEventListener('click', () => closeModal('modal-photo-group'));
+  $('photo-save-form').addEventListener('submit', createInSave);
+  $('photo-save-close').addEventListener('click', () => closeModal('modal-photo-save'));
+  $('photos-more').addEventListener('click', () => {
+    gallery.limit += PHOTO_PAGE;
+    loadPhotos();
+  });
+  // Se cierre como se cierre (Listo o Escape), la galería se actualiza.
+  new MutationObserver(() => {
+    if (!$('modal-photo-save').hidden) return;
+    gallery.picking = null;
+    loadPhotos();
+  }).observe($('modal-photo-save'), { attributes: true, attributeFilter: ['hidden'] });
 }
 
 async function renderParty() {
@@ -931,6 +1170,7 @@ function bindFeatureEvents() {
     }
   });
   $('party-stop').addEventListener('click', () => run(() => api.call('party:stop')));
+  bindPhotoGroups();
   $('photos-folder').addEventListener('click', () => run(() => api.call('group:photosFolder', selected().id)));
   $('welcome-save').addEventListener('click', async () => {
     const server = selected();
@@ -1198,7 +1438,7 @@ function bindFeatureEvents() {
     if (s.serverId === state.selectedId && currentTab() === 'settings') renderBotState({ ...extra.discord, status: s.status, error: s.error });
   });
   api.on('group:photos', (e) => {
-    if (e.serverId === state.selectedId && currentTab() === 'group') loadGroup();
+    if (e.serverId === state.selectedId && currentTab() === 'group') loadPhotos();
   });
   api.on('handoff:suggest', async (e) => {
     const server = state.servers.find((s) => s.id === e.serverId);

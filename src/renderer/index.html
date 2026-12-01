@@ -8,6 +8,7 @@
     />
     <title>Bloque</title>
     <link rel="stylesheet" href="styles.css" />
+    <link rel="stylesheet" href="mapmarks.css" />
   </head>
   <body>
     <aside class="sidebar">
@@ -33,6 +34,8 @@
         <button id="mc-update-open" class="btn btn-ghost block">Ver detalles</button>
       </div>
 
+      <p id="role-note" class="role-note muted small" hidden>Podés prender el server y ver todo. Los cambios los hace un admin.</p>
+
       <div class="sidebar-actions">
         <button id="new-server" class="mc-btn mc-green block">+ Nuevo server</button>
         <button id="join-shared" class="btn btn-ghost block">Unirme a uno compartido</button>
@@ -56,8 +59,8 @@
 
       <section id="empty" class="empty" hidden>
         <div id="empty-blocks" class="empty-blocks" aria-hidden="true"></div>
-        <h1 class="pixel-title">Armá tu server</h1>
-        <p>Elegís la versión, lo prendés y le pasás la dirección a tus amigos. Sin tocar el router.</p>
+        <h1 id="empty-title" class="pixel-title">Armá tu server</h1>
+        <p id="empty-text">Elegís la versión, lo prendés y le pasás la dirección a tus amigos. Sin tocar el router.</p>
         <div class="row center">
           <button id="empty-new" class="mc-btn mc-green big">Crear server</button>
           <button id="empty-join" class="btn">Unirme a uno compartido</button>
@@ -324,9 +327,27 @@
           </div>
 
           <div id="photos-card" class="card panel">
-            <div class="section-head"><strong>Fotos del grupo</strong><span class="row"><button id="photos-add" class="btn">Subir fotos</button><button id="photos-folder" class="btn btn-ghost">Abrir carpeta</button></span></div>
-            <p class="muted small">Las capturas que sacan con F2 mientras el server está prendido aparecen solas acá, y también las que subas o arrastres. En los servers compartidos les llegan al instante a todos los que tengan Bloque abierto (viajan cifradas).</p>
+            <div class="section-head"><strong>Fotos del grupo</strong><span class="row"><button id="photos-pick" class="btn btn-ghost">Elegir varias</button><button id="photos-add" class="btn">Subir fotos</button><button id="photos-add-private" class="btn btn-ghost">Subir privadas</button><button id="photos-folder" class="btn btn-ghost">Abrir carpeta</button></span></div>
+            <p class="muted small">Las capturas que sacan con F2 mientras el server está prendido aparecen solas acá, y también las que subas o arrastres. En los servers compartidos les llegan al instante a todos los que tengan Bloque abierto (viajan cifradas). Con el candado hacés privada una foto tuya: sale de la galería y la ves solo vos, en esta compu. Si alguien ya la vio o la guardó, o ya salió por Discord, eso no se puede deshacer.</p>
+            <div class="row photo-groups">
+              <div id="photo-groups" class="segmented" role="group" aria-label="Grupos de fotos"></div>
+              <button id="photo-group-new" type="button" class="btn btn-ghost">+ Nuevo grupo</button>
+              <span class="spacer"></span>
+              <span id="photo-group-tools" class="row" hidden>
+                <button id="photo-group-rename" type="button" class="btn btn-ghost">Cambiar nombre</button>
+                <button id="photo-group-remove" type="button" class="btn btn-danger">Borrar grupo</button>
+              </span>
+            </div>
+            <div id="photo-pick-bar" class="row photo-pick-bar" hidden>
+              <strong id="photo-pick-count"></strong>
+              <span class="spacer"></span>
+              <button id="photo-pick-out" type="button" class="btn btn-ghost" hidden>Sacar de este grupo</button>
+              <button id="photo-pick-save" type="button" class="btn">Guardar en un grupo</button>
+              <button id="photo-pick-private" type="button" class="btn btn-ghost" title="Solo las que subiste vos">Hacer privadas</button>
+              <button id="photo-pick-cancel" type="button" class="btn btn-ghost">Cancelar</button>
+            </div>
             <div id="photos-grid" class="photos-grid"></div>
+            <button id="photos-more" type="button" class="btn btn-ghost self-start" hidden>Ver más</button>
           </div>
 
           <div class="card panel">
@@ -335,7 +356,7 @@
             <div id="computers-list" class="list"></div>
           </div>
 
-          <div class="card panel">
+          <div id="welcome-card" class="card panel">
             <div class="section-head"><strong>Bienvenida y reglas</strong><span id="welcome-saved" class="muted small"></span></div>
             <label class="switch-row compact">
               <span class="switch"><input id="welcome-on" type="checkbox" /><span class="knob"></span></span>
@@ -422,10 +443,10 @@
 
           <div class="card panel">
             <div class="section-head">
-              <strong>Mapa, zonas y borde</strong>
+              <strong>Mapa, marcas, zonas y borde</strong>
               <span id="mapeditor-status" class="muted small"></span>
             </div>
-            <p class="muted small">El mapa visto desde arriba, dibujado por Bloque. Ahí marcás el spawn, el borde del mundo y las zonas protegidas (los que no tienen permiso pueden mirar pero no romper ni poner bloques).</p>
+            <p class="muted small">El mapa visto desde arriba, dibujado por Bloque. Cada uno puede marcar lugares y adjuntarles fotos, para todo el grupo o solo para sí. También se marcan ahí el spawn, el borde del mundo y las zonas protegidas (los que no tienen permiso pueden mirar pero no romper ni poner bloques).</p>
             <button id="mapeditor-open" class="mc-btn mc-stone self-start">Abrir el mapa</button>
           </div>
 
@@ -582,7 +603,7 @@
             <div id="mods-installed" class="list"></div>
             <div id="mods-add-result" class="note add-result" hidden></div>
             <p id="mods-note" class="muted small"></p>
-            <label id="rp-required-row" class="check-inline" hidden><input id="rp-required" type="checkbox" /> Obligar a todos a usarlo (si no, cada uno elige al entrar)</label>
+            <label id="rp-required-row" class="check-inline" hidden><input id="rp-required" type="checkbox" /> Obligar a todos a usar estas texturas (si no, cada uno elige)</label>
 
             <form id="mods-search" class="row">
               <input id="mods-query" type="text" autocomplete="off" spellcheck="false" />
@@ -832,8 +853,8 @@
             <div id="share-on" class="panel" hidden>
               <p id="share-folder" class="muted small"></p>
               <p class="muted small">
-                Al prenderlo, la app trae solo lo que cambió del mundo. Al apagarlo, sube solo lo que cambió. Borrarlo acá solo lo saca de esta
-                compu: la carpeta compartida no se toca.
+                Al prenderlo, la app trae solo lo que cambió del mundo. Al apagarlo, sube solo lo que cambió.
+                <span class="admin-only">Borrarlo acá solo lo saca de esta compu: la carpeta compartida no se toca.</span>
               </p>
               <p id="share-live" class="small" hidden></p>
               <button id="share-direct" class="mc-btn mc-green self-start" hidden>Pasar a directo (sacar Drive)</button>
@@ -1057,7 +1078,7 @@
         </div>
         <div id="invites-card" class="card panel" hidden>
           <strong>Invitados</strong>
-          <p class="muted small">Solo pueden abrir Bloque las personas que invitás. Escribí su nombre, tocá Invitar y mandale el código junto con la app: lo pone una sola vez al abrir Bloque. Si quitás a alguien, su Bloque se bloquea. (Esto solo aparece en tu compu.)</p>
+          <p class="muted small">Solo pueden abrir Bloque las personas que invitás. Escribí su nombre, tocá Invitar y mandale el código junto con la app: lo pone una sola vez al abrir Bloque. Si quitás a alguien, su Bloque se bloquea. Los admins pueden cambiar todo; los demás prenden el server, ven todo, hablan por el chat y votan. (Esto solo aparece en tu compu.)</p>
           <div class="row">
             <input id="invite-name" type="text" spellcheck="false" maxlength="40" placeholder="Nombre de tu amigo" class="grow" />
             <button id="invite-add" class="btn">Invitar</button>
@@ -1161,6 +1182,31 @@
       </div>
     </div>
 
+    <!-- Guardar fotos en grupos -->
+    <div id="modal-photo-save" class="modal" hidden>
+      <div class="dialog dialog-narrow" role="dialog" aria-modal="true" aria-labelledby="photo-save-title">
+        <h2 id="photo-save-title" class="pixel-title"></h2>
+        <div id="photo-save-list" class="photo-save-list"></div>
+        <form id="photo-save-form" class="row">
+          <input id="photo-save-name" type="text" maxlength="40" placeholder="Grupo nuevo (por ejemplo: Ubicaciones copadas)" aria-label="Nombre del grupo nuevo" />
+          <button class="btn" type="submit">Crear y guardar</button>
+        </form>
+        <div class="dialog-actions"><button id="photo-save-close" type="button" class="mc-btn mc-green">Listo</button></div>
+      </div>
+    </div>
+
+    <!-- Nombre de un grupo de fotos -->
+    <div id="modal-photo-group" class="modal" hidden>
+      <form id="photo-group-form" class="dialog dialog-narrow" role="dialog" aria-modal="true" aria-labelledby="photo-group-title">
+        <h2 id="photo-group-title" class="pixel-title"></h2>
+        <input id="photo-group-name" type="text" maxlength="40" placeholder="Por ejemplo: Ubicaciones copadas" aria-label="Nombre del grupo" />
+        <div class="dialog-actions">
+          <button id="photo-group-cancel" type="button" class="btn btn-ghost">Cancelar</button>
+          <button id="photo-group-ok" type="submit" class="mc-btn mc-green"></button>
+        </div>
+      </form>
+    </div>
+
     <!-- Perfil de un jugador -->
     <div id="modal-profile" class="modal" hidden>
       <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="profile-name">
@@ -1204,6 +1250,7 @@
           <strong class="pixel-title">Mapa</strong>
           <div id="map-tools" class="segmented small" role="group" aria-label="Herramienta">
             <button data-tool="move" class="active">Mover</button>
+            <button data-tool="mark">Marcar</button>
             <button data-tool="spawn">Poner el spawn</button>
             <button data-tool="border">Dibujar el borde</button>
             <button data-tool="zone">Nueva zona</button>
@@ -1217,22 +1264,69 @@
         <div class="mapeditor-body">
           <canvas id="map-canvas" tabindex="0" aria-label="Mapa: arrastrá para moverte, flechas para mover, + y − para el zoom"></canvas>
           <aside class="map-side">
-            <div class="panel">
+            <div id="marks-panel" class="panel">
+              <strong>Marcas</strong>
+              <div id="marks-filter" class="segmented small" role="group" aria-label="Qué marcas se ven" hidden>
+                <button type="button" data-filter="all" class="active">Todas</button>
+                <button type="button" data-filter="private">Solo mías</button>
+                <button type="button" data-filter="group">Del grupo</button>
+              </div>
+              <div id="marks-list" class="list"></div>
+            </div>
+            <form id="mark-form" class="panel" hidden>
+              <strong id="mark-title"></strong>
+              <input id="mark-name" type="text" maxlength="40" placeholder="Nombre (por ejemplo: Mi casa)" aria-label="Nombre de la marca" />
+              <div id="mark-icons" class="mark-icons" role="group" aria-label="Tipo de marca"></div>
+              <div class="row">
+                <label class="mark-coord">X <input id="mark-x" type="number" step="1" required /></label>
+                <label class="mark-coord">Z <input id="mark-z" type="number" step="1" required /></label>
+                <button id="mark-center" type="button" class="btn btn-ghost">Ver</button>
+              </div>
+              <div id="mark-note-field" class="field">
+                <label class="field-label" for="mark-note">Nota</label>
+                <textarea id="mark-note" rows="3" maxlength="500"></textarea>
+              </div>
+              <div id="mark-scope-field" class="field">
+                <span class="field-label">Quién la ve</span>
+                <div id="mark-scope" class="segmented small" role="group" aria-label="Quién la ve">
+                  <button type="button" data-scope="private" class="active">Solo yo</button>
+                  <button type="button" data-scope="group">El grupo</button>
+                </div>
+                <span id="mark-scope-note" class="muted small"></span>
+              </div>
+              <div class="field">
+                <span class="field-label">Fotos</span>
+                <div id="mark-photos" class="mark-photos"></div>
+                <div class="row mark-photo-buttons">
+                  <button id="mark-photo-group" type="button" class="btn">+ Del grupo</button>
+                  <button id="mark-photo-own" type="button" class="btn">+ Privada</button>
+                </div>
+                <span class="muted small">Las privadas las ves solo vos. Para mostrarle una foto a todos, subila a la galería del grupo.</span>
+                <div id="mark-picker" class="mark-picker" hidden></div>
+              </div>
+              <div class="row">
+                <button id="mark-save" type="submit" class="mc-btn mc-green">Guardar</button>
+                <button id="mark-cancel" type="button" class="btn btn-ghost">Volver</button>
+                <span class="spacer"></span>
+                <button id="mark-remove" type="button" class="btn btn-danger">Borrar</button>
+              </div>
+            </form>
+            <div class="panel map-world">
               <strong>Spawn</strong>
               <span id="map-spawn" class="muted small"></span>
               <button id="map-spawn-undo" class="btn self-start" hidden>Volver al spawn anterior</button>
             </div>
-            <div class="panel">
+            <div class="panel map-world">
               <strong>Borde del mundo</strong>
               <span id="map-border" class="muted small"></span>
               <button id="map-border-off" class="btn self-start">Quitar el borde</button>
             </div>
-            <div class="panel">
+            <div class="panel map-world">
               <strong>Zonas protegidas</strong>
               <div id="map-zones" class="list"></div>
               <button id="map-zones-save" class="mc-btn mc-green self-start">Guardar zonas</button>
             </div>
-            <p id="map-note" class="muted small"></p>
+            <p id="map-note" class="muted small map-world"></p>
           </aside>
         </div>
       </div>
@@ -1429,10 +1523,12 @@
     <script src="pixels.js"></script>
     <script src="ui.js"></script>
     <script src="app.js"></script>
+    <script src="role.js"></script>
     <script src="tabs.js"></script>
     <script src="explain.js"></script>
     <script src="features.js"></script>
     <script src="connection.js"></script>
+    <script src="mapmarks.js"></script>
     <script src="mapeditor.js"></script>
     <script src="tour.js"></script>
     <script src="modals.js"></script>

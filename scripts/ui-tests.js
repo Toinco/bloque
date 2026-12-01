@@ -104,11 +104,117 @@
 
   await check('Grupo: eventos de fiesta', () => document.querySelectorAll('.party-card').length === 3);
 
+  await check('Grupo: guardar fotos en grupos', async () => {
+    const $ = (id) => document.getElementById(id);
+    const photos = () => document.querySelectorAll('#photos-grid .photo').length;
+    const groups = () => [...document.querySelectorAll('#photo-groups button')].map((b) => b.textContent).join(' | ');
+    const expect = (what, want) => { if (what !== want) throw new Error(`${what} ≠ ${want}`); };
+    expect(photos(), 3);
+    document.querySelector('.photo-save').click();
+    await wait(200);
+    $('photo-save-name').value = 'Ubicaciones copadas';
+    $('photo-save-form').requestSubmit();
+    await wait(500);
+    if (!document.querySelector('#photo-save-list input').checked) throw new Error('no quedó tildado');
+    await close('modal-photo-save');
+    await wait(600);
+    expect(groups(), 'Todas (3) | Ubicaciones copadas (1)');
+    // Elegir varias
+    $('photos-pick').click();
+    document.querySelectorAll('.photo-open').forEach((b) => b.click());
+    $('photo-pick-save').click();
+    await wait(200);
+    if (!document.querySelector('#photo-save-list input').indeterminate) throw new Error('debería estar a medias');
+    document.querySelector('#photo-save-list input').click();
+    await wait(400);
+    $('photo-save-close').click();
+    await wait(600);
+    expect(groups(), 'Todas (3) | Ubicaciones copadas (3)');
+    // Ver el grupo, sacar una y cambiarle el nombre
+    document.querySelectorAll('#photo-groups button')[1].click();
+    await wait(500);
+    $('photos-pick').click();
+    document.querySelector('.photo-open').click();
+    $('photo-pick-out').click();
+    await wait(700);
+    expect(photos(), 2);
+    $('photo-group-rename').click();
+    $('photo-group-name').value = 'Bases';
+    $('photo-group-form').requestSubmit();
+    await wait(700);
+    expect(groups(), 'Todas (3) | Bases (2)');
+    // Grupo vacío, y borrarlo
+    $('photo-group-new').click();
+    $('photo-group-name').value = 'Otro';
+    $('photo-group-form').requestSubmit();
+    await wait(700);
+    expect(photos(), 0);
+    $('photo-group-remove').click();
+    await wait(200);
+    $('confirm-ok').click();
+    await wait(700);
+    expect(groups(), 'Todas (3) | Bases (2)');
+    return photos() === 3;
+  });
+
+  await check('Grupo: foto privada y volver a mostrarla', async () => {
+    const $ = (id) => document.getElementById(id);
+    const groups = () => [...document.querySelectorAll('#photo-groups button')].map((b) => b.textContent).join(' | ');
+    document.querySelector('.photo-lock').click();
+    await wait(700);
+    if (!/Privadas \(1\)/.test(groups())) throw new Error(groups());
+    const card = document.querySelector('.photo.private');
+    if (!card || card.querySelector('.photo-save')) throw new Error('no quedó privada');
+    [...document.querySelectorAll('#photo-groups button')].find((b) => /Privadas/.test(b.textContent)).click();
+    await wait(500);
+    if (document.querySelectorAll('#photos-grid .photo').length !== 1 || !$('photo-group-tools').hidden) throw new Error('vista de privadas');
+    document.querySelector('.photo-lock').click();
+    await wait(300);
+    $('confirm-ok').click();
+    await wait(800);
+    return !/Privadas/.test(groups()) && document.querySelectorAll('#photos-grid .photo').length === 3;
+  });
+
   await check('Mundo: editor del mapa abre y cierra', async () => {
     await tab('world');
     document.getElementById('mapeditor-open').click();
     await wait(800);
     if (!visible('modal-mapeditor')) return false;
+    await close('modal-mapeditor');
+  });
+
+  await check('Mapa: marca privada con una foto del grupo', async () => {
+    const $ = (id) => document.getElementById(id);
+    $('mapeditor-open').click();
+    await wait(800);
+    document.querySelector('#map-tools [data-tool="mark"]').click();
+    const canvas = $('map-canvas');
+    const box = canvas.getBoundingClientRect();
+    canvas.dispatchEvent(new PointerEvent('pointerdown', { button: 0, pointerId: 1, clientX: box.left + box.width / 2 + 50, clientY: box.top + box.height / 2, bubbles: true }));
+    await wait(200);
+    if (!visible('mark-form')) throw new Error('no se abrió la marca');
+    if (!$('mark-scope').querySelector('[data-scope="private"]').classList.contains('active')) throw new Error('tendría que arrancar privada');
+    if (!$('mark-scope').querySelector('[data-scope="group"]').disabled) throw new Error('sin compartir no hay grupo');
+    $('mark-name').value = 'Mi casa';
+    $('mark-name').dispatchEvent(new Event('input'));
+    $('mark-icons').querySelector('[data-icon="casa"]').click();
+    $('mark-photo-group').click();
+    await wait(700);
+    $('mark-picker').querySelector('.photo-open').click();
+    await wait(400);
+    if ($('mark-photos').children.length !== 1) throw new Error('no se adjuntó la foto');
+    $('mark-save').click();
+    await wait(700);
+    const items = document.querySelectorAll('.mark-item');
+    if (items.length !== 1 || !/Mi casa/.test(items[0].textContent) || !/Solo vos · 1 foto/.test(items[0].textContent)) throw new Error('lista: ' + $('marks-list').textContent);
+    items[0].click();
+    await wait(500);
+    if (!$('mark-photos').querySelector('img')) throw new Error('no se ve la foto');
+    $('mark-remove').click();
+    await wait(200);
+    $('confirm-ok').click();
+    await wait(600);
+    if (document.querySelectorAll('.mark-item').length) throw new Error('no se borró');
     await close('modal-mapeditor');
   });
 
@@ -128,6 +234,16 @@
     await tab('mods');
     await wait(600);
     return visible('modprofiles-row') && visible('mods-check');
+  });
+
+  await check('Texturas: en Paper se pueden agregar varias', async () => {
+    document.querySelector('#mods-kinds [data-kind="resourcepack"]').click();
+    await wait(600);
+    const title = document.getElementById('mods-installed-title').textContent;
+    const note = document.getElementById('mods-note').textContent;
+    document.querySelector('#mods-kinds [data-kind="addon"]').click();
+    await wait(300);
+    return title === 'Packs de texturas del server' && note.includes('/texturas');
   });
 
   await check('Rendimiento: prueba de Java y salud', async () => {

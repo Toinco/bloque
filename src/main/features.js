@@ -9,6 +9,8 @@ const { Maps } = require('./core/maps');
 const datapack = require('./core/datapack');
 const { SeedPreview } = require('./core/seeds');
 const { ChatFilter } = require('./core/chatfilter');
+const texturepacks = require('./core/texturepacks');
+const { resourcePackInfo } = require('./core/addons');
 const moderation = require('./core/moderation');
 const { escapeMarkdown } = require('./core/discordbot');
 const ntfy = require('./core/ntfy');
@@ -147,6 +149,9 @@ function createFeatures(ctx) {
       meta.writeDatapackOnReady = true;
     }
     await moderation.syncPlugin(dir, meta, ctx.binDir).catch(() => {});
+    await texturepacks.beforeStart(store, meta, { binDir: ctx.binDir, lookup: (project) => resourcePackInfo(meta, project) }).catch((err) => {
+      notes.push(`No pude preparar las texturas del server: ${err.message}`);
+    });
     // Lista de jugadores y admins con el número correcto para el modo del server.
     await ctx.players.fixUuids(meta.id).catch(() => {});
     if (meta.preload !== false) {

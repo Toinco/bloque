@@ -20,7 +20,7 @@ App de escritorio para crear y hostear servers de Minecraft (Java Edition) y jug
 - **Automático**: se vuelve a prender si se cae (hasta 3 veces seguidas), reinicio cada X horas con aviso en el chat, apagado si no hay nadie.
 - **Rendimiento**: TPS, memoria y procesador en vivo con gráfico, detector de lag que explica la causa y botón para optimizar según la compu.
 - **Amigos**: chat del server dentro de la app, avisos en la compu cuando alguien entra o un amigo prende el compartido, invitación con código, roles (admin, constructor, jugador, visitante), estadísticas y ranking, jugadores de Bedrock con Geyser + Floodgate, "Preparar mi Minecraft" (perfil en el launcher con la misma versión, cargador y mods) y avisos a Discord.
-- **Mods**: plantillas, modpacks de Modrinth (y CurseForge con clave gratis de su API), datapacks, pack de texturas del server y "Actualizar todo".
+- **Mods**: plantillas, modpacks de Modrinth (y CurseForge con clave gratis de su API), datapacks, packs de texturas del server (varios a la vez en Paper; cada jugador elige con /texturas) y "Actualizar todo".
 - **Compartidos**: se sube y se baja solo lo que cambió (formato 2), con historial de las últimas 15 versiones para volver atrás. Los compartidos viejos (formato 1) se leen igual y pasan solos al formato nuevo la primera vez que se suben. Ojo: después de eso, los amigos necesitan Bloque 0.3 o más nueva.
 - **La app**: ícono propio, instalador de verdad para Windows, menú en la barra de Mac / bandeja de Windows, sonidos, temas Overworld / Nether / End, consola con autocompletar (Tab), historial (↑), filtros y búsqueda, atajos de teclado (⌘/), asistente de primer uso, historial de actividad, botón Diagnosticar, pantalla de espacio en disco y actualizaciones automáticas entre amigos.
 
@@ -43,7 +43,7 @@ Ojo: en Minecraft 26 los mundos guardan las estadísticas en `players/stats`; de
 - **Voz y mapas**: túnel UDP propio para Simple Voice Chat, y "Preparar mi Minecraft" instala los mods que acompañan a los plugins.
 - **Shaders**: el Sodium exacto que pide Iris, OpenGL, avisos de lo que no se pudo instalar, otros launchers y extras recomendados al grupo.
 - **Compartir sin Drive**: directo entre las compus con Syncthing (la app lo baja y lo verifica sola), con un código. Los de carpeta en la nube siguen andando y se pasan con "Pasar a directo".
-- **Fotos al instante** (cifradas, por ntfy.sh), subir fotos a mano, y a Discord si hay webhook.
+- **Fotos al instante** (cifradas, por ntfy.sh), subir fotos a mano, hacer privadas las tuyas con el candado (salen de la carpeta compartida y quedan solo en tu compu), ordenarlas en grupos (por ejemplo "Ubicaciones copadas"), y a Discord si hay webhook.
 - **Mundo**: barra de ubicación, Nether cerrado y End cerrado. Diagnosticar avisa si hay un build nuevo de Paper.
 
 ### Solo para invitados y actualizaciones desde GitHub
@@ -55,8 +55,12 @@ Ojo: en Minecraft 26 los mundos guardan las estadísticas en `players/stats`; de
 ```bash
 npm run invitar -- "Nombre"   # crea un código y lo muestra
 npm run quitar -- "Nombre"    # le quita el acceso (su Bloque se bloquea)
+npm run admin -- "Nombre"     # lo hace admin
+npm run miembro -- "Nombre"   # le saca el admin
 npm run invitados             # lista quién tiene acceso y sus códigos
 ```
+
+**Admins y miembros**: los admins cambian todo. Los miembros (todos los demás) prenden el server, ven todo (fotos incluidas), hablan por el chat, votan y ponen marcas en el mapa, pero no cambian nada. Solo el dueño (el primer admin de la lista) elige admins. Qué puede hacer un miembro está en `src/main/core/roles.js`; lo que no está ahí, no lo puede hacer. Para ver la app como un amigo: `BLOQUE_ROLE=miembro npm start`.
 
 Lo mismo está en la app: **Ajustes de Bloque → Invitados** (solo aparece en la compu que tiene sesión de GitHub con permiso, o sea la de Thiago). Los códigos se guardan solo en esta compu, en `invitaciones.json` dentro de los datos de Bloque. En GitHub queda solo su huella.
 

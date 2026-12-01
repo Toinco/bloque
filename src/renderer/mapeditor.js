@@ -4,109 +4,211 @@
 
 const mapEd = {
   info: null,
-  tiles: new Map(), // "x,z" → { img, ready } | 'none'
+  known: new Set(), // regiones que existen: "x,z"
+  tiles: new Map(), // "x,z" o "x,z,chica" → { bitmap, loading, stale, failed }
+  loading: 0,
+  opened: 0, // cambia cada vez que se abre, para ignorar respuestas viejas
+  frame: null,
+  width: 200, // tamaño de la vista, en píxeles de pantalla
+  height: 200,
   cx: 0, // centro de la vista, en bloques
   cz: 0,
   scale: 0.5, // píxeles de pantalla por bloque
   tool: 'move',
   drag: null,
   zones: [],
-  hover: null,
+  cursor: null,
   serverId: null,
 };
+
+// De lejos se usan imágenes de 128 × 128 en vez de 512 × 512.
+const MAP_SMALL_BELOW = 0.2;
+const MAP_LOADING_MAX = 4;
+const MAP_KEEP_BIG = 60;
+const MAP_KEEP_SMALL = 1200;
 
 function mapCanvas() {
   return $('map-canvas');
 }
 
 function toWorld(px, py) {
-  const c = mapCanvas();
-  return { x: mapEd.cx + (px - c.width / 2) / mapEd.scale, z: mapEd.cz + (py - c.height / 2) / mapEd.scale };
+  return { x: mapEd.cx + (px - mapEd.width / 2) / mapEd.scale, z: mapEd.cz + (py - mapEd.height / 2) / mapEd.scale };
 }
 
 function toScreen(x, z) {
-  const c = mapCanvas();
-  return { x: (x - mapEd.cx) * mapEd.scale + c.width / 2, y: (z - mapEd.cz) * mapEd.scale + c.height / 2 };
+  return { x: (x - mapEd.cx) * mapEd.scale + mapEd.width / 2, y: (z - mapEd.cz) * mapEd.scale + mapEd.height / 2 };
+}
+
+function clearMapTiles() {
+  for (const t of mapEd.tiles.values()) if (t.bitmap) t.bitmap.close();
+  mapEd.tiles = new Map();
+  mapEd.loading = 0;
 }
 
 async function openMapEditor() {
   const server = selected();
   if (!server) return;
+  const opened = ++mapEd.opened;
   mapEd.serverId = server.id;
-  mapEd.tiles = new Map();
+  mapEd.info = null;
+  mapEd.drag = null;
+  mapEd.cursor = null;
+  clearMapTiles();
+  resetMapMarks();
   openModal('modal-mapeditor');
   $('map-note').textContent = 'Cargando el mapa…';
   const info = await run(() => api.call('world:mapInfo', server.id));
+  if (opened !== mapEd.opened) return;
   if (!info) return closeModal('modal-mapeditor');
   mapEd.info = info;
+  mapEd.known = new Set(info.regions.map((r) => `${r.x},${r.z}`));
   mapEd.zones = (info.zones || []).map((z) => ({ ...z, allowed: [...(z.allowed || [])] }));
   mapEd.cx = info.spawn.x;
   mapEd.cz = info.spawn.z;
   mapEd.scale = 0.5;
   setMapTool('move');
   $('map-note').textContent = info.regions.length
-    ? `${isActive(server) ? 'El server está prendido: el spawn y el borde se aplican al momento. ' : 'Los cambios del spawn y el borde se aplican la próxima vez que prendas el server. '}Las partes grises todavía no se generaron.`
-    : 'Este mundo todavía no se generó: prendé el server una vez para ver el mapa.';
+    ? `${isActive(server) ? 'El server está prendido: el spawn y el borde se aplican al momento. ' : 'Los cambios del spawn y el borde se aplican la próxima vez que prendas el server. '}Lo que se ve vacío todavía no se generó.`
+    : server.shared
+      ? 'En esta compu todavía no está el mundo, así que no se ve el dibujo. Igual podés marcar lugares con sus coordenadas.'
+      : 'Este mundo todavía no se generó: prendé el server una vez para ver el mapa.';
   resizeMap();
   renderMapSide();
   drawMap();
   mapCanvas().focus();
+  loadMapMarks();
 }
 
 function resizeMap() {
   const c = mapCanvas();
   const rect = c.getBoundingClientRect();
-  c.width = Math.max(200, Math.floor(rect.width));
-  c.height = Math.max(200, Math.floor(rect.height));
+  const dpr = Math.min(2, window.devicePixelRatio || 1);
+  mapEd.width = Math.max(200, Math.floor(rect.width));
+  mapEd.height = Math.max(200, Math.floor(rect.height));
+  c.width = Math.round(mapEd.width * dpr);
+  c.height = Math.round(mapEd.height * dpr);
 }
 
-function tileFor(x, z) {
-  const key = `${x},${z}`;
-  if (mapEd.tiles.has(key)) return mapEd.tiles.get(key);
-  const exists = mapEd.info.regions.some((r) => r.x === x && r.z === z);
-  if (!exists) {
-    mapEd.tiles.set(key, 'none');
-    return 'none';
-  }
-  const entry = { img: new Image(), ready: false };
+const mapTileKey = (x, z, small) => (small ? `${x},${z},chica` : `${x},${z}`);
+
+async function loadMapTile(x, z, small, quick) {
+  const key = mapTileKey(x, z, small);
+  const { opened } = mapEd;
+  const entry = mapEd.tiles.get(key) || { bitmap: null };
+  entry.loading = true;
+  entry.small = small;
   mapEd.tiles.set(key, entry);
-  api
-    .call('map:tile', mapEd.serverId, 'overworld', x, z)
-    .then((data) => {
-      if (!data) return;
-      entry.img.onload = () => {
-        entry.ready = true;
-        drawMap();
-      };
-      entry.img.src = data;
-    })
-    .catch(() => {});
-  return entry;
+  mapEd.loading++;
+  try {
+    const tile = await api.call('map:tile', mapEd.serverId, 'overworld', x, z, { small, quick });
+    const bitmap = tile ? await createImageBitmap(new Blob([tile.image], { type: 'image/png' })) : null;
+    if (opened !== mapEd.opened) {
+      if (bitmap) bitmap.close();
+      return;
+    }
+    if (entry.bitmap) entry.bitmap.close();
+    entry.bitmap = bitmap;
+    entry.stale = Boolean(tile && tile.stale);
+    entry.failed = !tile;
+  } catch {
+    entry.stale = false;
+    entry.failed = true;
+  } finally {
+    entry.loading = false;
+    if (opened === mapEd.opened) {
+      mapEd.loading--;
+      drawMap();
+    }
+  }
 }
 
+// Carga lo que falta de lo que se está viendo, del centro hacia afuera. Lo que
+// tiene una imagen vieja se vuelve a dibujar después, cuando ya se ve todo.
+function pumpMapTiles(visible, small) {
+  if (mapEd.loading >= MAP_LOADING_MAX) return;
+  const mid = { x: mapEd.cx / 512 - 0.5, z: mapEd.cz / 512 - 0.5 };
+  const todo = [];
+  for (const { x, z } of visible) {
+    const t = mapEd.tiles.get(mapTileKey(x, z, small));
+    if (t && (t.loading || t.failed || (t.bitmap && !t.stale))) continue;
+    todo.push({ x, z, stale: Boolean(t && t.stale), far: (x - mid.x) ** 2 + (z - mid.z) ** 2 });
+  }
+  todo.sort((a, b) => a.stale - b.stale || a.far - b.far);
+  for (const t of todo.slice(0, MAP_LOADING_MAX - mapEd.loading)) loadMapTile(t.x, t.z, small, !t.stale);
+}
+
+// Para no llenar la memoria, se sueltan las imágenes que hace más que no se ven.
+function trimMapTiles() {
+  for (const [small, keep] of [[false, MAP_KEEP_BIG], [true, MAP_KEEP_SMALL]]) {
+    const list = [...mapEd.tiles].filter(([, t]) => t.small === small && t.bitmap && !t.loading);
+    if (list.length <= keep) continue;
+    list.sort((a, b) => (a[1].seen || 0) - (b[1].seen || 0));
+    for (const [key, t] of list.slice(0, list.length - keep)) {
+      // Nunca las de este cuadro.
+      if (t.seen === mapEd.frames) break;
+      t.bitmap.close();
+      mapEd.tiles.delete(key);
+    }
+  }
+}
+
+// Junta todos los cambios en un solo dibujo por cuadro de pantalla.
 function drawMap() {
+  if (mapEd.frame) return;
+  mapEd.frame = requestAnimationFrame(() => {
+    mapEd.frame = null;
+    paintMap();
+  });
+}
+
+function mapLabel(ctx, label, x, y) {
+  ctx.lineJoin = 'round';
+  ctx.lineWidth = 3;
+  ctx.strokeStyle = 'rgba(0,0,0,0.75)';
+  ctx.strokeText(label, x, y);
+  ctx.fillStyle = '#fff';
+  ctx.fillText(label, x, y);
+}
+
+function paintMap() {
   const c = mapCanvas();
   if (!mapEd.info || $('modal-mapeditor').hidden) return;
+  mapEd.frames = (mapEd.frames || 0) + 1;
+  $('map-coords').textContent = mapEd.cursor ? `X ${Math.round(mapEd.cursor.x)}, Z ${Math.round(mapEd.cursor.z)}` : '';
   const ctx = c.getContext('2d');
-  ctx.imageSmoothingEnabled = mapEd.scale < 1;
-  const css = getComputedStyle(document.documentElement);
-  ctx.fillStyle = css.getPropertyValue('--bg-2') || '#151a21';
-  ctx.fillRect(0, 0, c.width, c.height);
+  const dpr = c.width / mapEd.width;
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.clearRect(0, 0, c.width, c.height);
+  ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+  ctx.imageSmoothingEnabled = mapEd.scale * dpr < 1;
   const tl = toWorld(0, 0);
-  const br = toWorld(c.width, c.height);
-  for (let rx = Math.floor(tl.x / 512); rx <= Math.floor(br.x / 512); rx++) {
-    for (let rz = Math.floor(tl.z / 512); rz <= Math.floor(br.z / 512); rz++) {
-      const tile = tileFor(rx, rz);
-      const p = toScreen(rx * 512, rz * 512);
-      const size = 512 * mapEd.scale;
-      if (tile === 'none') continue;
-      if (tile.ready) ctx.drawImage(tile.img, p.x, p.y, size, size);
-      else {
-        ctx.fillStyle = 'rgba(127,127,127,0.15)';
-        ctx.fillRect(p.x, p.y, size, size);
+  const br = toWorld(mapEd.width, mapEd.height);
+  const small = mapEd.scale < MAP_SMALL_BELOW;
+  const visible = [];
+  // Bordes redondeados a píxeles enteros: sin rayitas entre una imagen y otra.
+  const snap = (v) => Math.round(v * dpr) / dpr;
+  for (let x = Math.floor(tl.x / 512); x <= Math.floor(br.x / 512); x++) {
+    for (let z = Math.floor(tl.z / 512); z <= Math.floor(br.z / 512); z++) {
+      if (!mapEd.known.has(`${x},${z}`)) continue;
+      visible.push({ x, z });
+      const best = mapEd.tiles.get(mapTileKey(x, z, small));
+      const other = mapEd.tiles.get(mapTileKey(x, z, !small));
+      const tile = best && best.bitmap ? best : other && other.bitmap ? other : null;
+      const a = toScreen(x * 512, z * 512);
+      const b = toScreen((x + 1) * 512, (z + 1) * 512);
+      const [x0, y0] = [snap(a.x), snap(a.y)];
+      const [w, h] = [snap(b.x) - x0, snap(b.y) - y0];
+      if (tile) {
+        tile.seen = mapEd.frames;
+        ctx.drawImage(tile.bitmap, x0, y0, w, h);
+      } else if (!(best && best.failed)) {
+        ctx.fillStyle = 'rgba(127,127,127,0.12)';
+        ctx.fillRect(x0, y0, w, h);
       }
     }
   }
+  pumpMapTiles(visible, small);
+  trimMapTiles();
   // Borde del mundo
   const border = mapEd.drag && mapEd.tool === 'border' ? squareFromDrag(mapEd.drag) : mapEd.info.border;
   if (border) {
@@ -130,11 +232,7 @@ function drawMap() {
     ctx.strokeStyle = z.enabled === false ? '#999' : '#f2c14e';
     ctx.lineWidth = 2;
     ctx.strokeRect(a.x, a.y, w, h);
-    ctx.fillStyle = '#fff';
-    ctx.shadowColor = 'rgba(0,0,0,0.8)';
-    ctx.shadowBlur = 3;
-    ctx.fillText(z.name, a.x + 4, a.y + 14);
-    ctx.shadowBlur = 0;
+    mapLabel(ctx, z.name, a.x + 4, a.y + 14);
   }
   // Spawn
   const s = toScreen(mapEd.info.spawn.x, mapEd.info.spawn.z);
@@ -145,11 +243,8 @@ function drawMap() {
   ctx.arc(s.x, s.y, 7, 0, Math.PI * 2);
   ctx.fill();
   ctx.stroke();
-  ctx.fillStyle = '#fff';
-  ctx.shadowColor = 'rgba(0,0,0,0.8)';
-  ctx.shadowBlur = 3;
-  ctx.fillText('Spawn', s.x + 10, s.y + 4);
-  ctx.shadowBlur = 0;
+  mapLabel(ctx, 'Spawn', s.x + 10, s.y + 4);
+  paintMapMarks(ctx);
 }
 
 function rectFromDrag(d) {
@@ -282,36 +377,52 @@ function bindMapEditor() {
   const c = mapCanvas();
   segmented($('map-tools'), 'tool', setMapTool);
   $('mapeditor-open').addEventListener('click', openMapEditor);
-  $('mapeditor-close').addEventListener('click', () => closeModal('modal-mapeditor'));
-  const zoom = (factor) => {
-    mapEd.scale = Math.max(0.0625, Math.min(8, mapEd.scale * factor));
-    drawMap();
-  };
-  $('map-zoom-in').addEventListener('click', () => zoom(2));
-  $('map-zoom-out').addEventListener('click', () => zoom(0.5));
-  c.addEventListener('wheel', (e) => {
-    e.preventDefault();
-    const before = toWorld(e.offsetX, e.offsetY);
-    mapEd.scale = Math.max(0.0625, Math.min(8, mapEd.scale * (e.deltaY < 0 ? 1.25 : 0.8)));
-    const after = toWorld(e.offsetX, e.offsetY);
+  $('mapeditor-close').addEventListener('click', async () => {
+    if (await leaveMapMark()) closeModal('modal-mapeditor');
+  });
+  const zoomTo = (scale, px, py) => {
+    const before = toWorld(px, py);
+    mapEd.scale = Math.max(0.03125, Math.min(8, scale));
+    const after = toWorld(px, py);
     mapEd.cx += before.x - after.x;
     mapEd.cz += before.z - after.z;
     drawMap();
-  });
-  c.addEventListener('mousedown', (e) => {
+  };
+  const zoom = (factor) => zoomTo(mapEd.scale * factor, mapEd.width / 2, mapEd.height / 2);
+  $('map-zoom-in').addEventListener('click', () => zoom(2));
+  $('map-zoom-out').addEventListener('click', () => zoom(0.5));
+  // El trackpad manda muchos movimientos chiquitos y la rueda pocos grandes: el
+  // zoom sigue el tamaño del movimiento.
+  c.addEventListener(
+    'wheel',
+    (e) => {
+      e.preventDefault();
+      const delta = e.deltaMode === 1 ? e.deltaY * 30 : e.deltaY;
+      zoomTo(mapEd.scale * Math.exp(Math.max(-0.35, Math.min(0.35, -delta * 0.003))), e.offsetX, e.offsetY);
+    },
+    { passive: false },
+  );
+  c.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0 || !mapEd.info) return;
     const w = toWorld(e.offsetX, e.offsetY);
     if (mapEd.tool === 'spawn') return mapClickSpawn(w);
-    mapEd.drag = { start: w, end: w, px: e.offsetX, py: e.offsetY, cx: mapEd.cx, cz: mapEd.cz };
+    if (mapEd.tool === 'mark') return startMapMark(w);
+    c.setPointerCapture(e.pointerId);
+    mapEd.drag = { start: w, end: w, px: e.offsetX, py: e.offsetY, cx: mapEd.cx, cz: mapEd.cz, moved: false };
     if (mapEd.tool === 'move') c.style.cursor = 'grabbing';
   });
-  c.addEventListener('mousemove', (e) => {
+  c.addEventListener('pointermove', (e) => {
+    if (!mapEd.info) return;
+    const d = mapEd.drag;
+    if (d && Math.hypot(e.offsetX - d.px, e.offsetY - d.py) > 4) d.moved = true;
+    if (d && mapEd.tool === 'move' && d.moved) {
+      mapEd.cx = d.cx - (e.offsetX - d.px) / mapEd.scale;
+      mapEd.cz = d.cz - (e.offsetY - d.py) / mapEd.scale;
+    }
     const w = toWorld(e.offsetX, e.offsetY);
-    $('map-coords').textContent = `X ${Math.round(w.x)}, Z ${Math.round(w.z)}`;
-    if (!mapEd.drag) return;
-    if (mapEd.tool === 'move') {
-      mapEd.cx = mapEd.drag.cx - (e.offsetX - mapEd.drag.px) / mapEd.scale;
-      mapEd.cz = mapEd.drag.cz - (e.offsetY - mapEd.drag.py) / mapEd.scale;
-    } else mapEd.drag.end = w;
+    mapEd.cursor = w;
+    if (d && mapEd.tool !== 'move') d.end = w;
+    if (!d && mapEd.tool === 'move') c.style.cursor = mapMarkAt(e.offsetX, e.offsetY) ? 'pointer' : 'grab';
     drawMap();
   });
   const finish = () => {
@@ -320,6 +431,8 @@ function bindMapEditor() {
     if (!d) return;
     if (mapEd.tool === 'move') {
       c.style.cursor = 'grab';
+      const mark = !d.moved && mapMarkAt(d.px, d.py);
+      if (mark) showMapMark(mark.id);
       return;
     }
     if (mapEd.tool === 'zone') {
@@ -337,11 +450,20 @@ function bindMapEditor() {
     }
     drawMap();
   };
-  c.addEventListener('mouseup', finish);
-  c.addEventListener('mouseleave', () => {
-    if (mapEd.drag && mapEd.tool === 'move') finish();
+  c.addEventListener('pointerup', finish);
+  c.addEventListener('pointercancel', () => {
+    mapEd.drag = null;
+    drawMap();
   });
+  // Al cerrar la ventana se suelta la memoria de las imágenes.
+  new MutationObserver(() => {
+    if (!$('modal-mapeditor').hidden) return;
+    mapEd.opened++;
+    clearMapTiles();
+    resetMapMarks();
+  }).observe($('modal-mapeditor'), { attributes: true, attributeFilter: ['hidden'] });
   c.addEventListener('keydown', (e) => {
+    if (!mapEd.info) return;
     const step = 64 / mapEd.scale;
     if (e.key === 'ArrowLeft') mapEd.cx -= step;
     else if (e.key === 'ArrowRight') mapEd.cx += step;
@@ -357,7 +479,7 @@ function bindMapEditor() {
   $('map-zones-save').addEventListener('click', () => mapSaveZones(isActive(selected()) ? 'Zonas guardadas y activas.' : 'Zonas guardadas: se activan cuando prendas el server.'));
   $('map-spawn-undo').addEventListener('click', mapUndoSpawn);
   window.addEventListener('resize', () => {
-    if (!$('modal-mapeditor').hidden) {
+    if (!$('modal-mapeditor').hidden && mapEd.info) {
       resizeMap();
       drawMap();
     }

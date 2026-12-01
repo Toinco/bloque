@@ -128,11 +128,21 @@ function showPhoto(e) {
   };
 }
 
-async function addPhotos(paths) {
+async function addPhotos(paths, hidden = false) {
   const server = selected();
-  if (!server) return;
-  const count = await run(() => api.call('group:addPhotos', server.id, paths));
-  if (count) toast(count === 1 ? 'Foto subida.' : `${count} fotos subidas.`);
+  if (!server || !isAdmin()) return;
+  // Si se está viendo un grupo de fotos, las nuevas van a ese.
+  const viewing = gallery.serverId === server.id ? gallery.group : null;
+  // Viendo las privadas, lo que se sube o arrastra también es privado.
+  if (hidden || viewing === PRIVATE_GROUP) {
+    const added = await run(() => api.call('group:addPhotos', server.id, paths, null, true));
+    if (added) toast(added === 1 ? 'Foto privada guardada: la ves solo vos, en esta compu.' : `${added} fotos privadas guardadas: las ves solo vos, en esta compu.`);
+    return;
+  }
+  const group = viewing;
+  const where = group ? ` a "${photoGroupName(group)}"` : '';
+  const count = await run(() => api.call('group:addPhotos', server.id, paths, group));
+  if (count) toast(count === 1 ? `Foto subida${where}.` : `${count} fotos subidas${where}.`);
 }
 
 // ---------- Directo entre compus ----------
@@ -172,6 +182,7 @@ function bindConnection() {
   $('conn-tailscale').addEventListener('click', () => run(() => api.call('tailscale:download')));
   $('conn-duck').addEventListener('click', () => run(() => api.call('open:external', 'duckdns')));
   $('photos-add').addEventListener('click', () => addPhotos());
+  $('photos-add-private').addEventListener('click', () => addPhotos(undefined, true));
   $('app-log').addEventListener('click', () => run(() => api.call('app:log')));
   const card = $('photos-card');
   card.addEventListener('dragover', (e) => e.preventDefault());

@@ -18,6 +18,7 @@ const moderation = require('./core/moderation');
 const { DiscordBot, escapeMarkdown } = require('./core/discordbot');
 const ntfy = require('./core/ntfy');
 const { cleanTime } = require('./core/community');
+const { MapMarks } = require('./core/mapmarks');
 const { EVENTS: PARTY_EVENTS } = require('./core/party');
 const { Sleeper, wakeOnLan } = require('./core/sleeper');
 const network = require('./core/network');
@@ -41,6 +42,7 @@ module.exports = function featuresIpc(deps) {
   const { ctx, maps, health, community, party, pool, seedPreview, web, bots, controls, grant, phone, botSay, tellraw, filterOut, machineIsLeader, checkStatAchievements } = deps;
   const { store, runner, tunnel, backups, shared, settings, activity, worlds } = ctx;
   const dataDir = store.dataDir;
+  const marks = new MapMarks({ store, dataDir, machine: () => shared.me(), community });
 
   let sleeper = null;
   let sleeperId = null;
@@ -406,6 +408,10 @@ module.exports = function featuresIpc(deps) {
         const me = await shared.me();
         if (photo.header.machineId === me.id) continue;
         const meta = await store.get(id).catch(() => null);
+        if (photo.header.hide) {
+          if (meta && (await community.recallPhoto(meta, photo.header).catch(() => false))) ctx.send('group:photos', { serverId: id, removed: 1 });
+          continue;
+        }
         const file = meta && (await community.saveInstant(meta, photo).catch(() => null));
         if (!file) continue;
         const recent = Date.now() - Date.parse(photo.header.at) < 5 * 60 * 1000;
@@ -735,9 +741,29 @@ module.exports = function featuresIpc(deps) {
 
     // Mapa, zonas, spawn y borde del mundo.
     handle('world:mapInfo', (id) => maps.worldInfo(id));
-    handle('map:tile', async (id, dim, x, z) => {
-      const png = await maps.tile(id, dim || 'overworld', Number(x), Number(z));
-      return png ? `data:image/png;base64,${png.toString('base64')}` : null;
+    handle('map:tile', (id, dim, x, z, { small, quick } = {}) => maps.tileImage(id, dim || 'overworld', Number(x), Number(z), { small: Boolean(small), quick: Boolean(quick) }));
+    // Marcas del mapa (privadas y del grupo) y sus fotos.
+    handle('marks:list', async (id) => marks.list(await store.get(id)));
+    handle('marks:save', async (id, mark) => marks.save(await store.get(id), mark));
+    handle('marks:remove', async (id, markId) => marks.remove(await store.get(id), markId));
+    handle('marks:importPhotos', async (id, paths) => {
+      let files = Array.isArray(paths) ? paths.filter((p) => typeof p === 'string' && path.isAbsolute(p)) : null;
+      if (!files) {
+        const result = await dialog.showOpenDialog(window(), { title: 'Elegí tus fotos', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Fotos', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] });
+        if (result.canceled || !result.filePaths.length) return null;
+        files = result.filePaths;
+      }
+      return marks.importPhotos(await store.get(id), files);
+    });
+    handle('marks:thumb', async (id, photo) => {
+      const file = await marks.photoPath(await store.get(id), photo);
+      return file ? thumbnail(file, 320) : null;
+    });
+    handle('marks:openPhoto', async (id, photo) => {
+      const file = await marks.photoPath(await store.get(id), photo);
+      if (!file) throw new Error('Esa foto ya no está.');
+      const error = await shell.openPath(file);
+      if (error) throw new Error(error);
     });
     handle('map:regions', (id, dim) => maps.regions(id, dim));
     handle('world:setZones', async (id, zones) => {
@@ -915,8 +941,24 @@ module.exports = function featuresIpc(deps) {
       return list;
     });
     handle('group:removeEvent', async (id, eventId) => community.removeEvent(await store.get(id), eventId));
-    handle('group:photos', async (id) => community.photos(await store.get(id), { thumb: (file) => thumbnail(file) }));
-    handle('group:addPhotos', async (id, paths) => {
+    handle('group:photos', async (id, { group, limit, publicOnly } = {}) => community.gallery(await store.get(id), { thumb: (file) => thumbnail(file), group, limit, publicOnly }));
+    handle('photoGroups:create', async (id, name) => community.createPhotoGroup(await store.get(id), name));
+    handle('photoGroups:rename', async (id, groupId, name) => community.renamePhotoGroup(await store.get(id), groupId, name));
+    handle('photoGroups:remove', async (id, groupId) => community.removePhotoGroup(await store.get(id), groupId));
+    handle('photoGroups:set', async (id, groupId, names, on) => community.setInPhotoGroup(await store.get(id), groupId, names, on));
+    handle('group:setPhotosPrivate', async (id, names, on) => {
+      const meta = await store.get(id);
+      const changed = await community.setPhotosPrivate(meta, names, Boolean(on));
+      if (on && meta.shared && settings.get().instantPhotos) {
+        const me = await shared.me();
+        for (const name of changed) photowire.recall(meta.shared.sharedId, { name, machineId: me.id, at: new Date().toISOString() }).catch((err) => applog.log('fotos', err.message));
+      }
+      ctx.send('group:photos', { serverId: id });
+      return changed.length;
+    });
+    // Con `groupId`, las fotos subidas quedan además en ese grupo. Con `hidden`,
+    // quedan privadas: no se avisan ni salen de esta compu.
+    handle('group:addPhotos', async (id, paths, groupId, hidden) => {
       let files = Array.isArray(paths) ? paths.filter((p) => typeof p === 'string' && path.isAbsolute(p)) : null;
       if (!files) {
         const result = await dialog.showOpenDialog(window(), { title: 'Elegí las fotos', properties: ['openFile', 'multiSelections'], filters: [{ name: 'Fotos', extensions: ['png', 'jpg', 'jpeg', 'webp'] }] });
@@ -924,7 +966,12 @@ module.exports = function featuresIpc(deps) {
         files = result.filePaths;
       }
       const meta = await store.get(id);
-      const added = await community.addPhotos(meta, files.slice(0, 20));
+      const added = await community.addPhotos(meta, files.slice(0, 20), { hidden: Boolean(hidden) });
+      if (hidden) {
+        ctx.send('group:photos', { serverId: id });
+        return added.length;
+      }
+      if (groupId) await community.setInPhotoGroup(meta, groupId, added.map((f) => path.basename(f)), true).catch(() => {});
       await announcePhotos(meta, added);
       return added.length;
     });

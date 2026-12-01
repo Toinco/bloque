@@ -2,6 +2,8 @@
 //
 //   npm run invitar -- "Nombre"   crea un código para esa persona
 //   npm run quitar -- "Nombre"    le quita el acceso (su Bloque se bloquea)
+//   npm run admin -- "Nombre"     lo hace admin (puede cambiar todo)
+//   npm run miembro -- "Nombre"   le saca el admin (solo mira y prende)
 //   npm run invitados             lista quién tiene acceso
 
 const { Invites } = require('../src/main/core/invites');
@@ -16,10 +18,13 @@ async function main() {
   } else if (action === 'quitar') {
     const nombre = await invites.remove(name);
     console.log(`${nombre} ya no puede usar Bloque (se le bloquea en unos minutos, o al volver a abrirla).`);
+  } else if (action === 'admin' || action === 'miembro') {
+    const { nombre, admin } = await invites.setAdmin(name, action === 'admin');
+    console.log(admin ? `${nombre} ahora es admin.` : `${nombre} ahora es miembro: puede mirar y prender el server.`);
   } else {
     const list = await invites.list();
     if (!list.length) console.log('Todavía no invitaste a nadie: npm run invitar -- "Nombre"');
-    for (const i of list) console.log(`  ${(i.nombre + (i.admin ? ' (admin)' : '')).padEnd(20)} ${i.code || '(código en otra compu)'}   desde ${i.desde}`);
+    for (const i of list) console.log(`  ${(i.nombre + (i.owner ? ' (dueño)' : i.admin ? ' (admin)' : '')).padEnd(20)} ${i.code || '(código en otra compu)'}   desde ${i.desde}`);
   }
 }
 

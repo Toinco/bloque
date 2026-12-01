@@ -141,7 +141,7 @@ function openExplain(line) {
   $('explain-line').textContent = line.length > 400 ? `${line.slice(0, 400)}…` : line;
   $('explain-text').textContent = found.text;
   const action = $('explain-action');
-  action.hidden = !found.action;
+  action.hidden = !found.action || (!isAdmin() && ['ram', 'mods'].includes(found.action[0]));
   if (found.action) {
     action.textContent = found.action[1];
     action.onclick = () => {

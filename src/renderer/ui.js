@@ -148,7 +148,7 @@ document.addEventListener('keydown', (event) => {
 document.addEventListener('keydown', (event) => {
   const tab = event.target.closest && event.target.closest('.tab');
   if (!tab || !['ArrowLeft', 'ArrowRight', 'Home', 'End'].includes(event.key)) return;
-  const tabs = [...document.querySelectorAll('.tab')];
+  const tabs = [...document.querySelectorAll('.tab')].filter((t) => !t.hidden);
   let i = tabs.indexOf(tab);
   if (event.key === 'ArrowLeft') i = (i + tabs.length - 1) % tabs.length;
   if (event.key === 'ArrowRight') i = (i + 1) % tabs.length;

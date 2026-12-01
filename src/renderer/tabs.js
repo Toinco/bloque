@@ -68,7 +68,7 @@ function renderPeople() {
           role.append(option);
         }
         role.value = player.role || 'jugador';
-        role.disabled = peopleBusy || elsewhere;
+        role.disabled = peopleBusy || elsewhere || !isAdmin();
         role.title = 'Rol del jugador';
         role.addEventListener('change', () => changePeople('players:setRole', player.name, role.value));
         row.append(role);
@@ -595,7 +595,7 @@ async function loadMods() {
   mods.disabled = [];
   if (mods.kind === 'addon') installed = (await run(() => api.call('addons:list', server.id))) || [];
   if (mods.kind === 'datapack') installed = ((await run(() => api.call('datapacks:list', server.id))) || []).map((file) => ({ file, title: file.replace(/\.zip$/i, '') }));
-  if (mods.kind === 'resourcepack') installed = server.resourcePack ? [{ file: server.resourcePack.id, title: server.resourcePack.title }] : [];
+  if (mods.kind === 'resourcepack') installed = texturePacks(server).map((p) => ({ file: p.id, title: p.title }));
   if (state.selectedId !== server.id) return;
   mods.installed = installed;
   renderMods();
@@ -618,6 +618,18 @@ async function toggleMod(file, on) {
   await loadMods();
 }
 
+// Los packs de texturas del server (igual que en core/texturepacks.js).
+function texturePacks(server) {
+  const rp = server.resourcePack;
+  if (!rp) return [];
+  return Array.isArray(rp.packs) && rp.packs.length && rp.packs[0].id === rp.id ? rp.packs : [{ id: rp.id, title: rp.title }];
+}
+
+// Varios packs a la vez: Paper, Purpur y Folia desde la 1.20.3.
+function manyTexturePacks(server) {
+  return isPaper(server) && server.type !== 'velocity' && Boolean(server.releaseTime) && Date.parse(server.releaseTime) >= Date.parse('2023-12-05');
+}
+
 const KIND_WORDS = {
   addon: (server) => (isPaper(server) ? ['plugins', 'Plugins', 'essentials'] : ['mods', 'Mods', 'waystones']),
   datapack: () => ['datapacks', 'Datapacks', 'more mobs'],
@@ -628,7 +640,7 @@ function renderMods() {
   const server = selected();
   if (!server) return;
   const [word, Word, example] = KIND_WORDS[mods.kind](server);
-  $('mods-installed-title').textContent = mods.kind === 'resourcepack' ? 'Pack de texturas del server' : `${Word} instalados`;
+  $('mods-installed-title').textContent = mods.kind === 'resourcepack' ? (manyTexturePacks(server) ? 'Packs de texturas del server' : 'Pack de texturas del server') : `${Word} instalados`;
   $('mods-query').placeholder = `Buscar ${word} gratis en Modrinth (por ejemplo: ${example})`;
   $('mods-update-all').hidden = mods.kind !== 'addon';
   $('mods-folder').hidden = mods.kind !== 'addon';
@@ -644,8 +656,10 @@ function renderMods() {
     datapack: 'Los datapacks van dentro del mundo y funcionan en cualquier server, también Vanilla. Tus amigos no instalan nada.',
     resourcepack:
       server.resourcePack && server.resourcePack.required
-        ? 'Obligatorio: todos juegan con este pack, y el que diga que no al entrar no puede jugar. Destildá la opción para que cada uno elija.'
-        : 'Al entrar, el juego le pregunta a cada uno si quiere usarlo. Para cambiar de idea después: en la lista de servers, Editar → Packs de recursos del server.',
+        ? 'Obligatorio: todos juegan con estas texturas, y el que diga que no al entrar no puede jugar. Destildá la opción para que cada uno elija.'
+        : manyTexturePacks(server)
+          ? 'Podés agregar varios. Al entrar, el juego le pregunta a cada uno si quiere usarlos; después, cada jugador prende o apaga los que quiera escribiendo /texturas en el chat del juego.'
+          : 'En este tipo de server se puede usar un solo pack (varios a la vez: Paper, Purpur o Folia desde la 1.20.3). Al entrar, el juego le pregunta a cada uno si quiere usarlo. Para cambiar de idea después: en la lista de servers, Editar → Packs de recursos del server.',
   };
   $('mods-note').textContent = notes[mods.kind];
 
@@ -697,8 +711,8 @@ function renderMods() {
           text.append(el('span', 'addon-title', addon.title), el('span', 'addon-desc', addon.description));
           row.append(icon, text);
           if (addon.clientRequired) row.append(el('span', 'badge warn', 'Tus amigos también lo necesitan'));
-          const has = installedProjects.has(addon.id) || installedProjects.has(addon.slug) || (mods.kind === 'resourcepack' && server.resourcePack && server.resourcePack.id === addon.id);
-          const label = mods.kind === 'resourcepack' ? (has ? 'En uso' : 'Usar') : has ? 'Instalado' : 'Instalar';
+          const has = installedProjects.has(addon.id) || installedProjects.has(addon.slug) || (mods.kind === 'resourcepack' && texturePacks(server).some((p) => p.id === addon.id));
+          const label = mods.kind === 'resourcepack' ? (has ? 'En uso' : manyTexturePacks(server) ? 'Agregar' : 'Usar') : has ? 'Instalado' : 'Instalar';
           const b = el('button', has ? 'btn btn-ghost' : 'mc-btn mc-green', label);
           b.disabled = has || mods.busy;
           b.addEventListener('click', () => installMod(addon));
@@ -724,21 +738,27 @@ async function searchMods(query) {
   renderMods();
 }
 
+// Cuándo se ve un cambio en las texturas.
+function texturesWhen(result) {
+  return result && result.needsRestart ? 'Reiniciá el server para que se vea.' : 'Se ve al volver a entrar al server.';
+}
+
 async function installMod(addon) {
   const server = selected();
   if (!server || mods.busy) return;
   mods.busy = true;
   renderMods();
-  const channel = { addon: 'addons:install', datapack: 'datapacks:install', resourcepack: 'resourcepack:set' }[mods.kind];
-  const args = mods.kind === 'resourcepack' ? [server.id, { id: addon.id, title: addon.title }, $('rp-required').checked] : [server.id, addon.id, addon.title];
+  const channel = { addon: 'addons:install', datapack: 'datapacks:install', resourcepack: 'resourcepack:change' }[mods.kind];
+  const args = mods.kind === 'resourcepack' ? [server.id, { add: { id: addon.id, title: addon.title } }] : [server.id, addon.id, addon.title];
+  let result = null;
   const ok = await run(async () => {
-    await sharedCall(server, channel, ...args);
+    result = await sharedCall(server, channel, ...args);
     return true;
   });
   mods.busy = false;
   if (ok) {
     const restart = mods.kind === 'addon' && isActive(server) ? ' Reiniciá el server para usarlo.' : '';
-    toast(mods.kind === 'resourcepack' ? `${addon.title} es el pack del server. Se aplica al entrar.` : `${addon.title} instalado.${restart}`);
+    toast(mods.kind === 'resourcepack' ? `${addon.title} agregado. ${texturesWhen(result)}` : `${addon.title} instalado.${restart}`);
   }
   await reloadServers();
   await loadMods();
@@ -748,7 +768,7 @@ async function installMod(addon) {
 // la ventana para elegirlos; con rutas, vienen de arrastrarlos a la pestaña.
 async function addLocalMods(paths) {
   const server = selected();
-  if (!server || mods.busy || mods.kind === 'resourcepack') return;
+  if (!isAdmin() || !server || mods.busy || mods.kind === 'resourcepack') return;
   if (mods.kind === 'addon' && server.type === 'vanilla') return toast('Los servers Vanilla no aceptan mods ni plugins.', true);
   mods.busy = true;
   renderMods();
@@ -780,7 +800,10 @@ async function removeMod(item) {
   renderMods();
   if (mods.kind === 'addon') await run(() => sharedCall(server, 'addons:remove', server.id, item.file));
   if (mods.kind === 'datapack') await run(() => sharedCall(server, 'datapacks:remove', server.id, item.file));
-  if (mods.kind === 'resourcepack') await run(() => sharedCall(server, 'resourcepack:set', server.id, null));
+  if (mods.kind === 'resourcepack') {
+    const result = await run(() => sharedCall(server, 'resourcepack:change', server.id, { remove: item.file }));
+    if (result) toast(`${item.title} quitado. ${texturesWhen(result)}`);
+  }
   mods.busy = false;
   await reloadServers();
   await loadMods();
@@ -884,7 +907,7 @@ function renderFindings(container, findings, onFix) {
       const text = el('div', 'finding-text');
       text.append(el('strong', '', f.title), el('span', 'muted small', f.text));
       row.append(text);
-      if (f.fix && f.fix.label) row.append(button(f.fix.label, 'btn', () => onFix(f.fix)));
+      if (f.fix && f.fix.label && canFix(f.fix)) row.append(button(f.fix.label, 'btn', () => onFix(f.fix)));
       return row;
     }),
   );
@@ -997,7 +1020,7 @@ async function createBackup() {
 
 async function restoreBackup(backup) {
   const server = selected();
-  if (!server || backupBusy) return;
+  if (!isAdmin() || !server || backupBusy) return;
   if (isActive(server)) {
     toast('Apagá el server antes de restaurar un backup.', true);
     return;
@@ -1344,7 +1367,7 @@ function bindTabEvents() {
   const modsTab = $('tab-mods');
   let dragDepth = 0;
   const hasFiles = (event) => [...(event.dataTransfer ? event.dataTransfer.types : [])].includes('Files');
-  const canDrop = () => mods.kind !== 'resourcepack' && !(mods.kind === 'addon' && selected() && selected().type === 'vanilla');
+  const canDrop = () => isAdmin() && mods.kind !== 'resourcepack' && !(mods.kind === 'addon' && selected() && selected().type === 'vanilla');
   modsTab.addEventListener('dragenter', (event) => {
     if (!hasFiles(event)) return;
     event.preventDefault();
@@ -1365,6 +1388,7 @@ function bindTabEvents() {
     event.preventDefault();
     dragDepth = 0;
     $('mods-drop').hidden = true;
+    if (!isAdmin()) return;
     if (!canDrop()) return toast('Los packs de texturas se eligen desde la búsqueda.', true);
     const paths = [...event.dataTransfer.files].map((f) => api.pathForFile(f)).filter(Boolean);
     if (paths.length) addLocalMods(paths);
@@ -1375,7 +1399,8 @@ function bindTabEvents() {
   $('rp-required').addEventListener('change', async (event) => {
     const server = selected();
     if (!server || !server.resourcePack) return;
-    await run(() => sharedCall(server, 'resourcepack:set', server.id, server.resourcePack, event.target.checked));
+    const result = await run(() => sharedCall(server, 'resourcepack:change', server.id, { required: event.target.checked }));
+    if (result) toast(texturesWhen(result));
     await reloadServers();
     renderMods();
   });

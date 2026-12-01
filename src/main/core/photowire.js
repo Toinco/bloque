@@ -39,8 +39,9 @@ function open(key, data) {
   const header = JSON.parse(plain.subarray(4, 4 + size).toString('utf8'));
   const jpeg = plain.subarray(4 + size);
   if (!/^[\w.-]{1,120}$/.test(header.name || '') || header.name.startsWith('.')) throw new Error('Nombre inválido.');
-  if (jpeg[0] !== 0xff || jpeg[1] !== 0xd8) throw new Error('No es una foto.');
-  return { header: { name: header.name, by: String(header.by || '').slice(0, 60), machineId: String(header.machineId || ''), at: header.at }, jpeg };
+  const hide = header.hide === true;
+  if (!hide && (jpeg[0] !== 0xff || jpeg[1] !== 0xd8)) throw new Error('No es una foto.');
+  return { header: { ...(hide ? { hide } : {}), name: header.name, by: String(header.by || '').slice(0, 60), machineId: String(header.machineId || ''), at: header.at }, jpeg };
 }
 
 // Cada pedido usa su propia conexión (agent: false). Con fetch, la subida de una
@@ -66,6 +67,10 @@ async function readAll(res, max) {
   return Buffer.concat(chunks);
 }
 
+// Avisa que se retiró una foto (se hizo privada), para que borren la copia. Los
+// Bloque viejos lo ignoran: no trae una foto.
+const recall = (sharedId, header) => send(sharedId, { ...header, hide: true }, Buffer.alloc(0));
+
 async function send(sharedId, header, jpeg) {
   const { topic, key } = channel(sharedId);
   const res = await request(`${BASE}/${topic}`, { method: 'PUT', headers: { Filename: 'foto.bin' }, body: seal(key, header, jpeg), timeoutMs: 60000 });
@@ -73,7 +78,8 @@ async function send(sharedId, header, jpeg) {
   if (res.statusCode !== 200) throw new Error(res.statusCode === 429 || res.statusCode === 413 ? 'Ya se mandaron muchas fotos hoy: esta llega por la carpeta compartida.' : `ntfy respondió ${res.statusCode}`);
 }
 
-// Escucha las fotos de un server compartido. Emite 'photo' { header, jpeg }.
+// Escucha las fotos de un server compartido. Emite 'photo' { header, jpeg }
+// (con header.hide, es un aviso de que se retiró).
 class PhotoListener extends EventEmitter {
   constructor(sharedId, { base = BASE } = {}) {
     super();
@@ -146,4 +152,4 @@ class PhotoListener extends EventEmitter {
   }
 }
 
-module.exports = { channel, seal, open, send, PhotoListener };
+module.exports = { channel, seal, open, send, recall, PhotoListener };

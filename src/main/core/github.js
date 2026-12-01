@@ -103,7 +103,7 @@ class GithubAccess {
     return (await res.json()).invitados || [];
   }
 
-  // { ok, name, reason: 'code' | 'denied' | 'offline' }
+  // { ok, name, admin, reason: 'code' | 'denied' | 'offline' }
   async check({ code, force = false } = {}) {
     if (!this.configured()) return { ok: true, reason: 'sin-configurar' };
     const data = await this.load();
@@ -112,16 +112,19 @@ class GithubAccess {
     try {
       const found = (await this.invited()).find((i) => i.hash === hash);
       if (!found) {
-        if (!code) await this.save({ verifiedAt: null });
+        if (!code) await this.save({ verifiedAt: null, admin: false });
         return { ok: false, reason: code ? 'wrong' : 'denied' };
       }
-      await this.save({ hash, name: found.nombre, verifiedAt: Date.now() });
-      return { ok: true, name: found.nombre };
+      const admin = found.admin === true;
+      await this.save({ hash, name: found.nombre, admin, verifiedAt: Date.now() });
+      return { ok: true, name: found.nombre, admin };
     } catch {
       // Sin internet (o GitHub caído): vale la última verificación reciente.
       const recent = !code && data.verifiedAt && Date.now() - data.verifiedAt < OFFLINE_GRACE_MS;
-      if (recent && !force) return { ok: true, name: data.name, offline: true };
-      return { ok: false, reason: 'offline' };
+      const admin = data.admin === true;
+      if (recent && !force) return { ok: true, name: data.name, admin, offline: true };
+      // Con la app ya abierta, quedarse sin internet no le saca el rol a nadie.
+      return { ok: false, reason: 'offline', admin: !code && admin };
     }
   }
 

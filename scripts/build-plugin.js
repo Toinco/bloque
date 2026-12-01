@@ -1,10 +1,12 @@
-// Compila el plugin BloqueChat (filtro de palabras y silenciados para Paper,
-// Purpur y Folia) y lo deja en bin/plugins/BloqueChat.jar, que va dentro de la app.
+// Compila los plugins de Bloque para Paper, Purpur y Folia (BloqueChat: filtro
+// de palabras y silenciados; BloqueTexturas: varios packs de texturas) y los
+// deja en bin/plugins, que va dentro de la app. Con un nombre, compila solo ese:
+// npm run build-plugin -- BloqueTexturas
 //
 // Hace falta un JDK (no alcanza con el Java que baja la app): pasá la carpeta
 // con JAVA_HOME=/ruta/al/jdk npm run build-plugin
 //
-// Se compila para Java 8 contra clases mínimas de Bukkit (plugin/BloqueChat/stubs),
+// Se compila para Java 8 contra clases mínimas de Bukkit (plugin/*/stubs),
 // así anda en cualquier Paper desde la 1.13.
 
 const fs = require('fs');
@@ -13,8 +15,6 @@ const path = require('path');
 const { execFileSync } = require('child_process');
 
 const root = path.join(__dirname, '..');
-const src = path.join(root, 'plugin', 'BloqueChat');
-const out = path.join(root, 'bin', 'plugins', 'BloqueChat.jar');
 
 function tool(name) {
   const home = process.env.JAVA_HOME;
@@ -33,19 +33,24 @@ function javaFiles(dir) {
   return list;
 }
 
-const work = fs.mkdtempSync(path.join(os.tmpdir(), 'bloquechat-'));
-try {
-  const stubs = path.join(work, 'stubs');
-  const classes = path.join(work, 'classes');
-  fs.mkdirSync(stubs);
-  fs.mkdirSync(classes);
-  execFileSync(tool('javac'), ['--release', '8', '-nowarn', '-d', stubs, ...javaFiles(path.join(src, 'stubs'))], { stdio: 'inherit' });
-  execFileSync(tool('javac'), ['--release', '8', '-nowarn', '-encoding', 'UTF-8', '-cp', stubs, '-d', classes, ...javaFiles(path.join(src, 'src'))], { stdio: 'inherit' });
-  fs.copyFileSync(path.join(src, 'plugin.yml'), path.join(classes, 'plugin.yml'));
-  fs.mkdirSync(path.dirname(out), { recursive: true });
-  fs.rmSync(out, { force: true });
-  execFileSync(tool('jar'), ['cf', out, '-C', classes, '.'], { stdio: 'inherit' });
-  console.log(`Listo: ${path.relative(root, out)}`);
-} finally {
-  fs.rmSync(work, { recursive: true, force: true });
+const names = process.argv.length > 2 ? process.argv.slice(2) : fs.readdirSync(path.join(root, 'plugin')).filter((n) => !n.startsWith('.'));
+for (const name of names) {
+  const src = path.join(root, 'plugin', name);
+  const out = path.join(root, 'bin', 'plugins', `${name}.jar`);
+  const work = fs.mkdtempSync(path.join(os.tmpdir(), 'bloqueplugin-'));
+  try {
+    const stubs = path.join(work, 'stubs');
+    const classes = path.join(work, 'classes');
+    fs.mkdirSync(stubs);
+    fs.mkdirSync(classes);
+    execFileSync(tool('javac'), ['--release', '8', '-nowarn', '-d', stubs, ...javaFiles(path.join(src, 'stubs'))], { stdio: 'inherit' });
+    execFileSync(tool('javac'), ['--release', '8', '-nowarn', '-encoding', 'UTF-8', '-cp', stubs, '-d', classes, ...javaFiles(path.join(src, 'src'))], { stdio: 'inherit' });
+    fs.copyFileSync(path.join(src, 'plugin.yml'), path.join(classes, 'plugin.yml'));
+    fs.mkdirSync(path.dirname(out), { recursive: true });
+    fs.rmSync(out, { force: true });
+    execFileSync(tool('jar'), ['cf', out, '-C', classes, '.'], { stdio: 'inherit' });
+    console.log(`Listo: ${path.relative(root, out)}`);
+  } finally {
+    fs.rmSync(work, { recursive: true, force: true });
+  }
 }

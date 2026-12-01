@@ -18,11 +18,13 @@
     "publish-update": "node scripts/publish-update.js",
     "build-plugin": "node scripts/build-plugin.js",
     "test:core": "node scripts/core-test.js",
-    "test:ui": "node scripts/ui-test.js",
+    "test:ui": "node scripts/ui-test.js && node scripts/ui-test.js --miembro",
     "release": "npm run dist:mac && npm run dist:win && node scripts/release-github.js",
     "release:solo-publicar": "node scripts/release-github.js",
     "invitar": "node scripts/invitar.js invitar",
     "quitar": "node scripts/invitar.js quitar",
+    "admin": "node scripts/invitar.js admin",
+    "miembro": "node scripts/invitar.js miembro",
     "invitados": "node scripts/invitar.js lista"
   },
   "devDependencies": {

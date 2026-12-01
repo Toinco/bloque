@@ -1,0 +1,201 @@
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
+<meta name="claude:viewport-fit-sides" content="cover" />
+<title>Tutorial de Bloque</title>
+<link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=Pixelify+Sans:wght@500;600&display=swap" />
+<style>
+  /* Una sola columna que se lee en orden; los colores y la letra son los de la app. Solo modo oscuro. */
+  :root {
+    color-scheme: dark;
+    --bg: #101318;
+    --panel: #1a2029;
+    --line: #2f3946;
+    --text: #edf1f6;
+    --muted: #a5b0bf;
+    --grass: #7fd96a;
+    --grass-lo: #3d8a2e;
+    --grass-ink: #0e2209;
+    --gold: #f2c14e;
+    --diamond: #5ee0d6;
+    --display: 'Pixelify Sans', ui-monospace, monospace;
+    --body: Inter, system-ui, -apple-system, 'Segoe UI', sans-serif;
+    --mono: ui-monospace, 'SF Mono', Menlo, Consolas, monospace;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text); font: 16px/1.6 var(--body); }
+  .wrap {
+    max-width: 760px; margin: 0 auto;
+    padding-block: 48px 80px;
+    padding-left: max(16px, env(safe-area-inset-left, 0px));
+    padding-right: max(16px, env(safe-area-inset-right, 0px));
+    display: grid; grid-template-columns: minmax(0, 1fr); gap: 56px;
+  }
+  section, header { display: grid; grid-template-columns: minmax(0, 1fr); gap: 16px; }
+  h1, h2, h3, p, ol, ul, dl, dd, figure { margin: 0; }
+  h1, h2 { font-family: var(--display); font-weight: 600; line-height: 1.15; text-wrap: balance; }
+  h1 { font-size: clamp(2.2rem, 8vw, 3.2rem); color: var(--grass); }
+  h2 { font-size: 1.7rem; }
+  h3 { font-size: 1.05rem; font-weight: 600; }
+  p, li, dd { max-width: 65ch; }
+  .lead { font-size: 1.15rem; }
+  .muted, figcaption { color: var(--muted); }
+  figcaption { font-size: .9rem; margin-top: 8px; }
+  a { color: var(--diamond); }
+  a:focus-visible, summary:focus-visible { outline: 2px solid var(--gold); outline-offset: 3px; }
+  ol, ul { padding-left: 1.4em; display: grid; gap: 10px; }
+  ol li::marker { color: var(--grass); font-weight: 600; }
+  img { display: block; width: 100%; height: auto; border: 1px solid var(--line); }
+  code { font-family: var(--mono); font-size: .92em; background: var(--panel); padding: 2px 6px; overflow-wrap: anywhere; }
+  .ui { font-weight: 600; color: var(--gold); }
+  nav ul { list-style: none; padding: 0; display: flex; flex-wrap: wrap; gap: 8px 20px; }
+  .need { background: var(--panel); border: 1px solid var(--line); padding: 20px; }
+  .need ul { padding-left: 1.2em; }
+  .table { overflow-x: auto; }
+  table { border-collapse: collapse; width: 100%; min-width: 460px; }
+  th, td { text-align: left; vertical-align: top; padding: 10px 16px 10px 0; border-bottom: 1px solid var(--line); }
+  th { color: var(--muted); font-weight: 500; font-size: .9rem; }
+  dl { display: grid; gap: 18px; }
+  dt { font-weight: 600; }
+  details { border-top: 1px solid var(--line); padding-top: 14px; }
+  details + details { margin-top: 0; }
+  summary { cursor: pointer; font-weight: 600; }
+  details[open] summary { margin-bottom: 10px; }
+</style>
+
+<main class="wrap">
+  <header>
+    <h1>Bloque</h1>
+    <p class="lead">Bloque es la app que hizo Thiago para nuestro server de Minecraft. Desde ahí ves si el server está prendido, lo prendés, hablás con los que están jugando, votás a qué hora jugar y preparás tu Minecraft para entrar.</p>
+    <nav aria-label="Partes del tutorial">
+      <ul>
+        <li><a href="#descargar">Descargar</a></li>
+        <li><a href="#entrar">Poner tu código</a></li>
+        <li><a href="#jugar">Entrar a jugar</a></li>
+        <li><a href="#sumarte">Prenderlo desde tu compu</a></li>
+        <li><a href="#usar">Qué podés hacer</a></li>
+        <li><a href="#problemas">Problemas</a></li>
+      </ul>
+    </nav>
+    <div class="need">
+      <h3>Pedile esto a Thiago antes de empezar</h3>
+      <ul>
+        <li>El <b>instalador</b> de Bloque.</li>
+        <li>Tu <b>código de acceso</b>, que es personal: <code>BLOQ-XXXX-XXXX</code>.</li>
+        <li>La <b>dirección</b> del server, para ponerla en Minecraft.</li>
+      </ul>
+      <p class="muted">Hace falta Minecraft Java Edition. Si jugás en celular o consola, preguntale primero a Thiago si el server lo permite.</p>
+    </div>
+  </header>
+
+  <section id="descargar">
+    <h2>1. Descargar e instalar</h2>
+    <p>No está en ninguna tienda ni en una página: Thiago te manda el archivo. Elegí el de tu compu. Pesa unos 100 MB.</p>
+    <div class="table">
+      <table>
+        <thead><tr><th>Tu compu</th><th>Archivo</th></tr></thead>
+        <tbody>
+          <tr><td>Windows de 64 bits</td><td><code>Bloque-…-instalador.exe</code></td></tr>
+          <tr><td>Mac con chip M1 o más nuevo</td><td><code>Bloque-…-arm64.dmg</code></td></tr>
+          <tr><td>Mac con Intel</td><td><code>Bloque-….dmg</code>, el que no dice arm64</td></tr>
+        </tbody>
+      </table>
+    </div>
+    <h3>En Windows</h3>
+    <ol>
+      <li>Abrí el instalador.</li>
+      <li>Si sale “Windows protegió su PC”, tocá <span class="ui">Más información</span> y después <span class="ui">Ejecutar de todas formas</span>.</li>
+      <li>Seguí los pasos. Al terminar, Bloque se abre solo y te queda un acceso directo en el escritorio.</li>
+    </ol>
+    <h3>En Mac</h3>
+    <ol>
+      <li>Abrí el <code>.dmg</code> y arrastrá Bloque a Aplicaciones.</li>
+      <li>Abrilo una vez. La Mac te va a avisar que no lo puede verificar: cerrá el aviso.</li>
+      <li>Andá a <span class="ui">Ajustes del Sistema → Privacidad y seguridad</span>, bajá y tocá <span class="ui">Abrir igualmente</span>.</li>
+    </ol>
+    <p class="muted">El aviso sale porque la app no está firmada: el certificado es pago. Instalá solo el archivo que te mandó Thiago directamente. Las versiones nuevas se instalan desde la app con el botón Actualizar.</p>
+  </section>
+
+  <section id="entrar">
+    <h2>2. Poner tu código</h2>
+    <p>La primera vez, Bloque te pide el código de acceso. Escribilo y tocá <span class="ui">Entrar</span>. No te lo vuelve a pedir. No se lo pases a nadie: si alguien más quiere entrar, Thiago le hace uno.</p>
+    <p>Hay dos códigos distintos y es fácil confundirlos:</p>
+    <div class="table">
+      <table>
+        <thead><tr><th>Código</th><th>Para qué sirve</th></tr></thead>
+        <tbody>
+          <tr><td>De acceso: <code>BLOQ-XXXX-XXXX</code></td><td>Abrir la app por primera vez.</td></tr>
+          <tr><td>Del server: viene en el mensaje de invitación</td><td>Sumarte al server adentro de la app (paso 4).</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="jugar">
+    <h2>3. Entrar a jugar</h2>
+    <p>Para jugar alcanza con tu Minecraft y la dirección, siempre que el server esté prendido.</p>
+    <ol>
+      <li>Abrí Minecraft Java en <b>la misma versión</b> que el server. Preguntale a Thiago cuál es o mirala arriba, al lado del nombre del server en Bloque.</li>
+      <li>Entrá a <span class="ui">Multijugador → Añadir servidor</span>.</li>
+      <li>Pegá la dirección y guardá.</li>
+      <li>Elegilo en la lista y entrá.</li>
+    </ol>
+    <p>Si ya te sumaste al server en la app (paso 4), el botón <span class="ui">Preparar mi Minecraft</span> te deja la versión correcta y los mods que acompañan al server, como el del chat de voz. Ahí también podés agregar Sodium para tener más FPS, o shaders. Los shaders se prenden y apagan con la tecla <code>K</code>.</p>
+  </section>
+
+  <section id="sumarte">
+    <h2>4. Prenderlo desde tu compu</h2>
+    <p>Con esto, cualquiera del grupo puede prender el server cuando Thiago no está. La app trae la última versión del mundo, y al apagarlo sube los cambios para los demás.</p>
+    <ol>
+      <li>Pedile a Thiago el <b>mensaje de invitación</b> del server. Si ahí dice que aceptes una carpeta compartida, hacelo antes de seguir.</li>
+      <li>En Bloque tocá <span class="ui">Unirme a uno compartido</span>.</li>
+      <li>Pegá el código del mensaje y tocá <span class="ui">Unirme</span>. Si el código empieza con <code>BLOQUE-</code>, Thiago tiene que tener Bloque abierto hasta que termine la descarga.</li>
+      <li>Cuando quieras jugar, tocá el botón verde de prender, arriba a la derecha, y esperá a que figure prendido.</li>
+    </ol>
+    <div class="need">
+      <h3>Al terminar, apagalo desde Bloque</h3>
+      <p>Así se guarda y se sube el mundo. Dejá la app abierta hasta que termine de subir. Mientras el server está en tu compu, no la apagues ni cierres la tapa: se corta para todos.</p>
+    </div>
+  </section>
+
+  <section id="usar">
+    <h2>Qué podés hacer</h2>
+    <dl>
+      <div><dt>Chat</dt><dd>Escribile a los que están jugando sin abrir Minecraft.</dd></div>
+      <div><dt>Jugadores</dt><dd>Estadísticas, ranking y el perfil de cada uno.</dd></div>
+      <div><dt>Grupo</dt><dd>Votá a qué hora jugar: cuando la mitad coincide, Bloque avisa a todos. También está la agenda de partidas.</dd></div>
+      <div><dt>Fotos</dt><dd>En Grupo. Las capturas que sacás con F2 aparecen solas mientras el server está prendido, y en un server compartido les llegan al resto. Con el candado hacés privada una tuya, pero lo que alguien ya vio o guardó no se deshace. También se ordenan en grupos, por ejemplo “Ubicaciones copadas”.</dd></div>
+      <div><dt>Mapa y marcas</dt><dd>En Mundo. Mirá el mapa desde arriba y marcá lugares, como tu casa o una aldea, para todo el grupo o solo para vos. Se les pueden agregar fotos.</dd></div>
+      <div><dt>Rendimiento e Historial</dt><dd>Si hay lag, y los backups del mundo.</dd></div>
+    </dl>
+    <h3>Admins y miembros</h3>
+    <p>Todos entran como <b>miembros</b>: pueden prender el server, ver todo, hablar, votar, subir fotos y poner marcas. Cambiar mods, reglas, backups o ajustes es de los <b>admins</b>, que elige Thiago. Si ves “Solo un admin puede hacer eso”, es por eso.</p>
+  </section>
+
+  <section id="problemas">
+    <h2>Si algo no anda</h2>
+    <details open>
+      <summary>No me acepta el código</summary>
+      <p>Fijate que sea el que empieza con <code>BLOQ-</code> y que tengas internet. Si dice que no existe o que ya no está habilitado, pedile otro a Thiago.</p>
+    </details>
+    <details>
+      <summary>Minecraft dice que no puede conectarse</summary>
+      <p>Casi siempre es porque el server está apagado. Miralo en Bloque o preguntá en el grupo. Si está prendido, revisá que la dirección esté bien copiada, o tocá <span class="ui">Diagnosticar</span> en la compu que lo prendió.</p>
+    </details>
+    <details>
+      <summary>Dice que mi versión es distinta</summary>
+      <p>Elegí la misma versión que el server en tu launcher, o usá <span class="ui">Preparar mi Minecraft</span>.</p>
+    </details>
+    <details>
+      <summary>No escucho a nadie por voz</summary>
+      <p>Cada uno necesita el mod del chat de voz. Te lo instala <span class="ui">Preparar mi Minecraft</span>.</p>
+    </details>
+    <details>
+      <summary>No tengo internet, ¿abre igual?</summary>
+      <p>Sí, hasta 14 días desde la última vez que comprobó tu código.</p>
+    </details>
+    <details>
+      <summary>Windows bloquea el instalador del todo</summary>
+      <p>No desactives el antivirus. Mandale una captura del aviso a Thiago.</p>
+    </details>
+  </section>
+</main>

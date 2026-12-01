@@ -37,6 +37,7 @@ const state = {
   chat: [],
   chatUnread: 0,
   update: null,
+  admin: true,
 };
 
 const selected = () => state.servers.find((s) => s.id === state.selectedId) || null;
@@ -124,6 +125,7 @@ let lastScene = '';
 
 function renderServer() {
   const server = selected();
+  renderRoleTabs();
   $('empty').hidden = Boolean(server);
   $('server').hidden = !server;
   if (!server) return;
@@ -675,6 +677,7 @@ async function sendChat(event) {
 // ---------- Pestañas ----------
 
 function showTab(name) {
+  if (!tabAllowed(name)) name = 'console';
   document.querySelectorAll('.tab').forEach((tab) => {
     const on = tab.dataset.tab === name;
     tab.classList.toggle('active', on);
@@ -879,6 +882,7 @@ function setCreateMode(mode) {
 }
 
 function openCreate() {
+  if (!isAdmin()) return;
   $('new-name').value = '';
   $('new-offline').checked = false;
   showCreateError('');

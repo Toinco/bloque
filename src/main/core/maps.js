@@ -1,19 +1,91 @@
 const fs = require('fs');
+const os = require('os');
 const path = require('path');
+const { Worker } = require('worker_threads');
 const nbt = require('./nbt');
 const region = require('./region');
 const png = require('./png');
+const mapworker = require('./mapworker');
 const { spawnOf } = require('./warmup');
 
 // Mapa del mundo visto desde arriba, dibujado por la app a partir de las
 // regiones. Cada región (512×512 bloques) es una imagen que se guarda en
 // caché y se vuelve a dibujar solo si la región cambió.
 
+const WORKERS = Math.max(1, Math.min(2, os.cpus().length - 2));
+const IDLE_MS = 30000;
+
+// Hilos que dibujan. Se arman cuando hacen falta y se cierran solos.
+class DrawPool {
+  constructor() {
+    this.workers = [];
+    this.queue = [];
+    this.next = 1;
+    this.broken = false;
+  }
+
+  run(task) {
+    // Si los hilos no funcionan en esta compu, se dibuja como antes.
+    if (this.broken) return mapworker.draw(task);
+    return new Promise((resolve, reject) => {
+      this.queue.push({ job: this.next++, task, resolve, reject });
+      this.pump();
+    });
+  }
+
+  pump() {
+    while (this.queue.length) {
+      let slot = this.workers.find((w) => !w.current);
+      if (!slot && this.workers.length < WORKERS) {
+        try {
+          slot = this.spawn();
+        } catch {
+          this.broken = true;
+          for (const t of this.queue.splice(0)) mapworker.draw(t.task).then(t.resolve, t.reject);
+          return;
+        }
+      }
+      if (!slot) return;
+      clearTimeout(slot.idle);
+      slot.current = this.queue.shift();
+      slot.worker.postMessage({ job: slot.current.job, task: slot.current.task });
+    }
+  }
+
+  spawn() {
+    const slot = { worker: new Worker(path.join(__dirname, 'mapworker.js')), current: null, idle: null, worked: false };
+    slot.worker.unref();
+    slot.worker.on('message', ({ error }) => {
+      const { resolve, reject } = slot.current;
+      slot.current = null;
+      slot.worked = true;
+      if (error) reject(new Error(error));
+      else resolve();
+      slot.idle = setTimeout(() => slot.worker.terminate(), IDLE_MS);
+      slot.idle.unref();
+      this.pump();
+    });
+    slot.worker.on('error', () => {});
+    slot.worker.on('exit', () => {
+      clearTimeout(slot.idle);
+      this.workers = this.workers.filter((w) => w !== slot);
+      if (!slot.worked) this.broken = true;
+      const left = slot.current ? [slot.current] : [];
+      if (this.broken) left.push(...this.queue.splice(0));
+      for (const t of left) mapworker.draw(t.task).then(t.resolve, t.reject);
+      this.pump();
+    });
+    this.workers.push(slot);
+    return slot;
+  }
+}
+
 class Maps {
   constructor(store) {
     this.store = store;
     this.root = path.join(store.dataDir, 'mapas');
     this.inFlight = new Map();
+    this.pool = new DrawPool();
   }
 
   async dimDir(id, dim) {
@@ -32,8 +104,16 @@ class Maps {
     return path.join(this.root, id, world.replace(/[^\w -]/g, '_'), dim, `r.${x}.${z}.png`);
   }
 
-  // Imagen PNG de una región (de la caché si la región no cambió).
-  async tile(id, dim, x, z) {
+  // Dibuja una región (una sola vez aunque la pidan varios juntos).
+  draw(task) {
+    if (!this.inFlight.has(task.cache)) this.inFlight.set(task.cache, this.pool.run(task).finally(() => this.inFlight.delete(task.cache)));
+    return this.inFlight.get(task.cache);
+  }
+
+  // Imagen PNG de una región: { image, stale }. `small`: la versión chica, para
+  // ver de lejos. `quick`: si la región cambió pero hay una imagen anterior,
+  // devuelve esa al instante (stale) en vez de esperar a que se dibuje.
+  async tileImage(id, dim, x, z, { small = false, quick = false } = {}) {
     const world = await this.store.worldName(id);
     const dir = region.dimensionDir(this.store.dir(id), world, dim);
     if (!dir) return null;
@@ -45,28 +125,21 @@ class Maps {
       return null;
     }
     const cache = this.cacheFile(id, world, dim, Number(x), Number(z));
-    const stampFile = `${cache}.txt`;
-    const stamp = `${stat.size}:${Math.floor(stat.mtimeMs)}`;
-    try {
-      if ((await fs.promises.readFile(stampFile, 'utf8')) === stamp) return await fs.promises.readFile(cache);
-    } catch {
-      // Sin caché todavía.
-    }
-    const key = cache;
-    if (!this.inFlight.has(key)) {
-      this.inFlight.set(
-        key,
-        (async () => {
-          const { rgba } = await region.renderRegion(file);
-          const image = png.encode(rgba, 512, 512);
-          await fs.promises.mkdir(path.dirname(cache), { recursive: true });
-          await fs.promises.writeFile(cache, image);
-          await fs.promises.writeFile(stampFile, stamp);
-          return image;
-        })().finally(() => this.inFlight.delete(key)),
-      );
-    }
-    return this.inFlight.get(key);
+    const task = { file, cache, small: cache.replace(/\.png$/, '.chica.png'), stampFile: `${cache}.txt`, stamp: `${stat.size}:${Math.floor(stat.mtimeMs)}` };
+    const wanted = small ? task.small : cache;
+    const read = (f) => fs.promises.readFile(f).catch(() => null);
+    const [stamp, before] = await Promise.all([fs.promises.readFile(task.stampFile, 'utf8').catch(() => null), read(wanted)]);
+    const current = stamp === task.stamp;
+    if (before && current) return { image: before, stale: false };
+    if (before && quick) return { image: before, stale: true };
+    // De una versión anterior de Bloque puede estar la grande y faltar la chica.
+    await this.draw(current && small && fs.existsSync(cache) ? { ...task, file: null } : task);
+    return { image: await fs.promises.readFile(wanted), stale: false };
+  }
+
+  async tile(id, dim, x, z) {
+    const tile = await this.tileImage(id, dim, x, z);
+    return tile && tile.image;
   }
 
   async levelDat(id) {

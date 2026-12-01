@@ -25,7 +25,7 @@ const tools = require('./core/tools');
 const modpacks = require('./core/modpacks');
 const { prepareClient, writeGroupExtras } = require('./core/client');
 const { addLocalFiles, checkCompat, search: searchAddons, installDatapack, listDatapacks, removeDatapack, resourcePackInfo, updateAll, supportsAddons } = require('./core/addons');
-const { escapeProperty } = require('./core/servers');
+const texturepacks = require('./core/texturepacks');
 const { createFeatures } = require('./features');
 const { isProxy } = require('./core/versions');
 const applog = require('./core/applog');
@@ -33,6 +33,7 @@ const { Awake } = require('./core/awake');
 const { P2P, parseCode } = require('./core/p2p');
 const ddns = require('./core/ddns');
 const voice = require('./core/voice');
+const roles = require('./core/roles');
 const { DirectLink, privateIp, publicIp } = require('./core/direct');
 
 app.setName('Bloque');
@@ -591,6 +592,7 @@ async function sharedLoop() {
     // Si el dueño borró este código, Bloque se cierra (con el server apagado).
     if (gateEnabled()) {
       const access = await github.check().catch(() => null);
+      if (access) setAdmin(access.admin);
       if (access && access.reason === 'denied' && !runner.proc) {
         notify('Bloque', 'Tu código de invitación ya no está habilitado.');
         app.quit();
@@ -632,6 +634,7 @@ async function pickFolder(title) {
 function handle(channel, fn) {
   ipcMain.handle(channel, async (_event, ...args) => {
     try {
+      roles.requireAllowed(channel, args, isAdmin());
       return { ok: true, value: await fn(...args) };
     } catch (err) {
       return { ok: false, error: err && err.message ? err.message : String(err) };
@@ -928,20 +931,12 @@ function registerIpc() {
     }),
   );
 
-  handle('resourcepack:set', (id, pack, required) =>
+  // what: { add: { id, title } }, { remove: id } o { required: true/false }.
+  handle('resourcepack:change', (id, what) =>
     mutate(id, async () => {
       const meta = await store.get(id);
-      if (!pack) {
-        await store.setProps(id, { 'resource-pack': '', 'resource-pack-sha1': '', 'require-resource-pack': false });
-        return store.setFlags(id, { resourcePack: null });
-      }
-      const info = await resourcePackInfo(meta, pack.id);
-      await store.setProps(id, {
-        'resource-pack': escapeProperty(info.url),
-        'resource-pack-sha1': info.sha1,
-        'require-resource-pack': Boolean(required),
-      });
-      return store.setFlags(id, { resourcePack: { id: pack.id, title: pack.title, required: Boolean(required) } });
+      const updated = await texturepacks.change(store, meta, what || {}, { binDir, lookup: (project) => resourcePackInfo(meta, project) });
+      return { needsRestart: isRunning(id) && texturepacks.needsRestart(store.dir(id), updated, runner.state().startedAt) };
     }),
   );
 
@@ -1240,7 +1235,9 @@ function registerIpc() {
     if (!(await invites.isAdmin())) return { admin: false, list: [] };
     return { admin: true, list: await invites.list() };
   });
+  handle('role:get', () => ({ admin: isAdmin() }));
   handle('invites:add', (name) => invites.add(name));
+  handle('invites:setAdmin', (name, on) => invites.setAdmin(name, on));
   handle('invites:remove', (name) => invites.remove(name));
   handle('update:install', () => installUpdate());
 
@@ -1524,12 +1521,32 @@ function gateEnabled() {
   return github.configured() && (app.isPackaged || process.env.BLOQUE_GATE === '1');
 }
 
+// ¿Quien usa esta compu es admin? Lo dice su código de invitación. En desarrollo
+// sí, salvo con BLOQUE_ROLE=miembro para probar cómo lo ve un amigo.
+let adminByCode = false;
+
+function isAdmin() {
+  if (!gateEnabled()) return app.isPackaged || process.env.BLOQUE_ROLE !== 'miembro';
+  return adminByCode;
+}
+
+function setAdmin(on) {
+  const next = Boolean(on);
+  if (next === adminByCode) return;
+  adminByCode = next;
+  applog.log('rol', next ? 'admin' : 'miembro');
+  send('role:changed', { admin: isAdmin() });
+}
+
 // Muestra la pantalla de entrada hasta que pongan un código de invitación válido.
 // Devuelve false si la persona cerró la ventana sin entrar.
 async function passGate() {
   if (!gateEnabled()) return true;
   let status = await github.check();
-  if (status.ok) return true;
+  if (status.ok) {
+    setAdmin(status.admin);
+    return true;
+  }
   return new Promise((resolve) => {
     let done = false;
     const finish = (ok) => {
@@ -1542,7 +1559,10 @@ async function passGate() {
     ipcMain.handle('gate:status', () => status);
     ipcMain.handle('gate:enter', async (_e, code) => {
       status = await github.check({ code: String(code || '') });
-      if (status.ok) finish(true);
+      if (status.ok) {
+        setAdmin(status.admin);
+        finish(true);
+      }
       return status;
     });
     gateWin = new BrowserWindow({

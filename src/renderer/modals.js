@@ -214,8 +214,8 @@ const inviteMessage = (code) => `Te paso Bloque. Instalala, abrila y poné este 
 
 async function loadInvites() {
   const st = await api.call('invites:state').catch(() => ({ admin: false, list: [] }));
-  $('invites-card').hidden = !st.admin;
-  if (!st.admin) return;
+  $('invites-card').hidden = !st.admin || !isAdmin();
+  if ($('invites-card').hidden) return;
   const box = $('invite-list');
   box.replaceChildren();
   if (!st.list.length) {
@@ -235,7 +235,7 @@ async function loadInvites() {
     if (inv.admin) {
       const badge = document.createElement('span');
       badge.className = 'invite-admin';
-      badge.textContent = 'Admin';
+      badge.textContent = inv.owner ? 'Dueño' : 'Admin';
       name.insertBefore(badge, name.lastChild);
     }
     const code = document.createElement('code');
@@ -252,7 +252,21 @@ async function loadInvites() {
       row.append(copy);
     }
     box.append(row);
-    if (inv.admin) continue;
+    if (inv.owner) continue;
+    row.append(
+      button(inv.admin ? 'Sacar admin' : 'Hacer admin', 'btn btn-ghost', async () => {
+        const ok = await confirmDialog(
+          inv.admin
+            ? { title: `Sacarle el admin a ${inv.nombre}`, text: `${inv.nombre} va a poder prender el server, ver todo, hablar por el chat y votar, pero no cambiar nada.`, okLabel: 'Sacar admin' }
+            : { title: `Hacer admin a ${inv.nombre}`, text: `${inv.nombre} va a poder cambiar todo: mundos, mods, jugadores, backups y ajustes. Elegir admins e invitar lo seguís haciendo solo vos.`, okLabel: 'Hacer admin', tone: 'green' },
+        );
+        if (!ok) return;
+        const result = await withBusy('Guardando…', () => api.call('invites:setAdmin', inv.nombre, !inv.admin));
+        if (!result) return;
+        toast(`${result.nombre} ${result.admin ? 'ahora es admin' : 'ya no es admin'}. Le llega en unos 10 minutos, o al volver a abrir Bloque.`);
+        loadInvites();
+      }),
+    );
     const remove = document.createElement('button');
     remove.className = 'btn btn-ghost';
     remove.textContent = 'Quitar';
@@ -331,7 +345,7 @@ function onShortcut(name) {
   if (name === 'restart' && isRunningNow(server)) run(() => api.call('server:restart'));
   if (name === 'copy') copyAddress();
   if (name === 'diagnose') runDiagnose();
-  if (name === 'command') {
+  if (name === 'command' && isAdmin()) {
     showTab('console');
     $('command-input').focus();
   }
@@ -496,6 +510,8 @@ function bindModalEvents() {
   $('join-folder').addEventListener('click', joinByFolder);
   $('join-cancel').addEventListener('click', () => closeModal('modal-join'));
   $('join-code').addEventListener('input', (event) => {
+    // Los códigos directos (BLOQUE-…) van tal cual; los cortos (10 letras y números) se ordenan.
+    if (!/^[0-9a-f-]{0,11}$/i.test(event.target.value.trim())) return;
     const clean = event.target.value.replace(/[^0-9a-f]/gi, '').toUpperCase().slice(0, 10);
     event.target.value = clean.length > 5 ? `${clean.slice(0, 5)}-${clean.slice(5)}` : clean;
   });
@@ -596,6 +612,7 @@ function bindModalEvents() {
 async function init() {
   state.info = await api.call('app:info');
   applySettings(await api.call('settings:get'));
+  applyRole((await api.call('role:get')).admin);
   document.body.classList.add(`platform-${state.info.platform}`);
   $('brand-icon').src = blockIcon('vanilla', 'bloque');
   $('empty-blocks').replaceChildren(...TYPE_INFO.map((t) => img(blockIcon(t.type, 'portada'), 'pixel')));
@@ -614,7 +631,7 @@ async function init() {
     state.selectedId = state.runner.serverId;
   }
   await selectServer(state.selectedId);
-  if (!state.settings.wizardDone && !state.servers.length) openWizard();
+  if (isAdmin() && !state.settings.wizardDone && !state.servers.length) openWizard();
 }
 
 init().catch((err) => toast(err.message, true));

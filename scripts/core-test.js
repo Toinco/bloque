@@ -402,6 +402,220 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     assert.throws(() => c.photoPath(meta, '../secreto.png'));
   });
 
+  await test('Fotos: las privadas salen de la carpeta compartida', async () => {
+    const { Community } = core('community.js');
+    const shared = path.join(tmp, 'fotos-privadas');
+    fs.mkdirSync(path.join(shared, 'fotos'), { recursive: true });
+    const on = (id) => new Community({ store: null, dataDir: path.join(tmp, `datos-priv-${id}`), machine: async () => ({ id, name: id }) });
+    const a = on('aaaaaaaa-1');
+    const b = on('bbbbbbbb-2');
+    const meta = { id: 'srv-123456', shared: { folder: shared } };
+    const mine = 'aaaaaaaa-2026-12-01_12.47.00.png';
+    const inShared = path.join(shared, 'fotos', mine);
+    fs.writeFileSync(inShared, 'SECRETO');
+    fs.utimesSync(inShared, new Date(1e12), new Date(1e12));
+    const names = async (c) => (await c.photos(meta)).map((p) => p.name);
+    const everything = () => fs.readdirSync(shared, { recursive: true }).map((n) => path.join(shared, String(n))).filter((f) => fs.statSync(f).isFile()).map((f) => fs.readFileSync(f, 'utf8')).join();
+    // B ya tenía la copia instantánea.
+    const wire = { header: { name: mine, by: 'A', machineId: 'aaaaaaaa-1', at: new Date().toISOString() }, jpeg: Buffer.from([0xff, 0xd8, 1]) };
+    fs.renameSync(inShared, `${inShared}.x`);
+    const copy = await b.saveInstant(meta, wire);
+    fs.renameSync(`${inShared}.x`, inShared);
+    assert.ok(fs.existsSync(copy));
+    // Solo el dueño puede.
+    await assert.rejects(b.setPhotosPrivate(meta, [mine], true), /subiste vos/);
+    assert.ok(fs.existsSync(inShared));
+    assert.deepEqual(await a.setPhotosPrivate(meta, [mine, '../x.png'], true), [mine]);
+    assert.ok(!fs.existsSync(inShared));
+    assert.ok(!everything().includes('SECRETO'));
+    const [p] = await a.photos(meta);
+    assert.deepEqual([p.name, p.private, p.mine, p.at], [mine, true, true, new Date(1e12).toISOString()]);
+    assert.equal(fs.readFileSync(a.photoPath(meta, mine), 'utf8'), 'SECRETO');
+    // A B no le queda nada, ni le vuelve a llegar, ni aunque la nube tarde en borrarla.
+    assert.deepEqual(await names(b), []);
+    assert.ok(!fs.existsSync(copy));
+    assert.equal(await b.saveInstant(meta, wire), null);
+    fs.writeFileSync(inShared, 'SECRETO');
+    assert.deepEqual(await names(b), []);
+    assert.deepEqual(await names(a), [mine]);
+    fs.rmSync(inShared);
+    // Grupos, y vista de privadas.
+    const g = await a.createPhotoGroup(meta, 'Bases');
+    await assert.rejects(a.setInPhotoGroup(meta, g.id, [mine], true), /privadas/);
+    assert.equal((await a.gallery(meta, { group: 'privadas' })).shown, 1);
+    assert.equal((await a.gallery(meta, { publicOnly: true })).total, 0);
+    assert.equal((await b.gallery(meta, { group: 'privadas' })).group, null);
+    // B no puede retirar fotos de A anotándolas en su archivo.
+    fs.writeFileSync(path.join(shared, 'grupo', 'privadas-bbbbbbbb-2.json'), JSON.stringify({ photos: { 'aaaaaaaa-otra': true } }));
+    assert.ok(!(await a.hiddenKeys(meta)).has('aaaaaaaa-otra'));
+    // Las capturas ya hechas privadas no se vuelven a juntar.
+    const shots = path.join(tmp, 'capturas-priv');
+    fs.mkdirSync(shots);
+    fs.writeFileSync(path.join(shots, '2026-12-01_12.47.00.png'), 'SECRETO');
+    fs.utimesSync(path.join(shots, '2026-12-01_12.47.00.png'), new Date(1e12), new Date(1e12));
+    a.screenshotDirs = () => [shots];
+    assert.deepEqual(await a.collectPhotos(meta), []);
+    // Subida privada: no toca la carpeta compartida ni con el nombre.
+    const src = path.join(tmp, 'sorpresa.png');
+    fs.writeFileSync(src, 'SORPRESA');
+    const [up] = await a.addPhotos(meta, [src], { hidden: true });
+    assert.ok(!everything().includes('SORPRESA') && !everything().includes('sorpresa'));
+    assert.ok(!fs.readdirSync(path.join(shared, 'fotos')).length);
+    // Y se pueden volver a mostrar.
+    await a.setPhotosPrivate(meta, [mine, path.basename(up)], false);
+    assert.equal((await names(b)).length, 2);
+    assert.ok((await a.photos(meta)).every((x) => !x.private && x.mine));
+    assert.ok((await b.photos(meta)).every((x) => !x.mine));
+    // Aviso al instante: solo del dueño, y vale aunque llegue antes que la foto.
+    const pw = core('photowire.js');
+    const key = pw.channel('x').key;
+    const hide = pw.open(key, pw.seal(key, { name: 'aaaaaaaa-9.png', machineId: 'aaaaaaaa-1', hide: true }, Buffer.alloc(0)));
+    assert.equal(hide.header.hide, true);
+    const other = { header: { name: 'aaaaaaaa-9.png', machineId: 'aaaaaaaa-1' }, jpeg: wire.jpeg };
+    assert.equal(await b.recallPhoto(meta, { name: 'aaaaaaaa-9.png', machineId: 'cccccccc-3' }), false);
+    assert.ok(await b.saveInstant(meta, other));
+    assert.equal(await b.recallPhoto(meta, hide.header), true);
+    assert.equal(await b.saveInstant(meta, other), null);
+    await assert.rejects(a.setPhotosPrivate({ ...meta, shared: { folder: path.join(tmp, 'no-esta') } }, [mine], true), /carpeta compartida/);
+  });
+
+  await test('Fotos: grupos compartidos entre compus', async () => {
+    const { Community } = core('community.js');
+    const shared = path.join(tmp, 'grupos-de-fotos');
+    fs.mkdirSync(path.join(shared, 'fotos'), { recursive: true });
+    const pc = (id) => new Community({ store: null, dataDir: path.join(tmp, `datos-${id}`), machine: async () => ({ id, name: id }) });
+    const a = pc('aaaaaaaa-1');
+    const b = pc('bbbbbbbb-1');
+    const meta = { id: 'srv-123456', shared: { folder: shared } };
+    for (const n of ['uno.png', 'dos.png', 'tres.png']) fs.writeFileSync(path.join(shared, 'fotos', n), 'x');
+    const g = await a.createPhotoGroup(meta, '  Ubicaciones   copadas ');
+    assert.equal(g.name, 'Ubicaciones copadas');
+    await assert.rejects(b.createPhotoGroup(meta, 'ubicaciones COPADAS'), /Ya hay un grupo/);
+    await assert.rejects(a.createPhotoGroup(meta, ' '), /nombre/);
+    // Varios cambios a la vez no se pisan, y la copia .jpg cuenta como la .png.
+    await Promise.all([a.setInPhotoGroup(meta, g.id, ['uno.jpg'], true), a.setInPhotoGroup(meta, g.id, ['dos.png'], true), b.setInPhotoGroup(meta, g.id, ['tres.png'], true)]);
+    let view = await b.gallery(meta, { group: g.id, limit: 2 });
+    assert.deepEqual([view.photos.length, view.shown, view.total, view.groups[0].count], [2, 3, 3, 3]);
+    // Cualquiera saca una foto que puso otro, aunque su reloj atrase.
+    const now = Date.now;
+    Date.now = () => now() - 3600 * 1000;
+    await b.setInPhotoGroup(meta, g.id, ['uno.png'], false);
+    Date.now = now;
+    view = await a.gallery(meta, { group: g.id });
+    assert.deepEqual(view.photos.map((p) => p.name).sort(), ['dos.png', 'tres.png']);
+    await b.renamePhotoGroup(meta, g.id, 'Bases');
+    assert.equal((await a.gallery(meta)).groups[0].name, 'Bases');
+    await a.removePhotoGroup(meta, g.id);
+    view = await b.gallery(meta, { group: g.id });
+    assert.deepEqual([view.groups.length, view.group, view.photos.length], [0, null, 3]);
+    await assert.rejects(b.setInPhotoGroup(meta, g.id, ['uno.png'], true), /ya no existe/);
+    assert.equal((await b.createPhotoGroup(meta, 'Bases')).name, 'Bases');
+  });
+
+  await test('Mapa: las marcas y fotos privadas no salen de la compu', async () => {
+    const { Community } = core('community.js');
+    const { MapMarks } = core('mapmarks.js');
+    const shared = path.join(tmp, 'marcas-compartida');
+    fs.mkdirSync(path.join(shared, 'fotos'), { recursive: true });
+    const meta = { id: 'srv-123456', shared: { folder: shared } };
+    let world = 'world';
+    const store = { worldName: async () => world };
+    const pc = (id) => {
+      const opts = { store, dataDir: path.join(tmp, `marcas-${id}`), machine: async () => ({ id, name: `${id} (Mac)` }) };
+      return new MapMarks({ ...opts, community: new Community(opts) });
+    };
+    const a = pc('aaaaaaaa-1');
+    const b = pc('bbbbbbbb-1');
+    const everything = (dir) => fs.readdirSync(dir, { recursive: true }).map(String).map((f) => [f, path.join(dir, f)]).map(([f, p]) => (fs.statSync(p).isFile() ? `${f}\n${fs.readFileSync(p, 'latin1')}` : f)).join('\n');
+    const photo = path.join(tmp, 'secreta.png');
+    fs.writeFileSync(photo, 'PIXELES-SECRETOS');
+    const shot = 'aaaaaaaa-2026-12-01_12.47.00.png';
+    fs.writeFileSync(path.join(shared, 'fotos', shot), 'x');
+    const [own] = await a.importPhotos(meta, [photo]);
+
+    // Privada: el otro no la ve y no toca la carpeta compartida.
+    const before = everything(shared);
+    const secret = await a.save(meta, { x: 10.4, z: -20, name: 'Mi tesoro', note: 'abajo del árbol', icon: 'tesoro', scope: 'private', photos: [own, { kind: 'group', name: shot }] });
+    assert.equal(everything(shared), before);
+    assert.equal((await b.list(meta)).marks.length, 0);
+    let [m] = (await a.list(meta)).marks;
+    assert.deepEqual([m.x, m.z, m.scope, m.photos.length], [10, -20, 'private', 2]);
+    assert.equal(path.basename(await a.photoPath(meta, m.photos[0])), shot);
+
+    // Del grupo con una foto propia: el otro ve la marca y la foto del grupo, no la propia.
+    const [own2] = await a.importPhotos(meta, [photo]);
+    const open = await a.save(meta, { x: 1, z: 2, name: 'Base', icon: 'casa', scope: 'group', photos: [{ kind: 'group', name: shot }, own2] });
+    const [seen] = (await b.list(meta)).marks;
+    assert.deepEqual([seen.name, seen.mine, seen.by, seen.photos], ['Base', false, 'aaaaaaaa-1', [{ kind: 'group', name: 'aaaaaaaa-2026-12-01_12.47.00' }]]);
+    assert.equal(await b.photoPath(meta, own2), null);
+    assert.ok(!/Mi tesoro|abajo del|PIXELES/.test(everything(shared)) && !everything(shared).includes(own2.name) && !everything(shared).includes(secret));
+
+    // Guardar varias veces no le cambia el nombre a la foto.
+    for (let i = 0; i < 3; i++) await a.save(meta, { ...(await a.list(meta)).marks.find((x) => x.id === open) });
+    assert.ok(await b.photoPath(meta, (await b.list(meta)).marks[0].photos[0]));
+
+    // Otro no puede cambiarla ni borrarla, pero sí sumarle una foto que ve solo él.
+    const [bOwn] = await b.importPhotos(meta, [photo]);
+    await b.save(meta, { ...seen, name: 'Hackeada', photos: [bOwn] });
+    assert.equal((await a.list(meta)).marks.find((x) => x.id === open).name, 'Base');
+    assert.equal((await b.list(meta)).marks[0].photos.length, 2);
+    assert.equal((await a.list(meta)).marks.find((x) => x.id === open).photos.length, 2);
+    await assert.rejects(b.remove(meta, open), /otra persona/);
+
+    // De grupo a privada: deja de estar en la carpeta compartida.
+    await a.save(meta, { ...(await a.list(meta)).marks.find((x) => x.id === open), scope: 'private' });
+    assert.equal((await b.list(meta)).marks.length, 0);
+    assert.ok(!everything(shared).includes('Base'));
+
+    // Cada mundo tiene las suyas; al borrar se van también las fotos propias.
+    world = 'otro';
+    assert.equal((await a.list(meta)).marks.length, 0);
+    world = 'world';
+    await a.remove(meta, secret);
+    assert.equal(await a.photoPath(meta, own), null);
+    assert.ok(await a.photoPath(meta, own2));
+
+    // Archivos raros de otros no rompen nada, y las rutas no se escapan.
+    fs.writeFileSync(path.join(shared, 'grupo', 'marcas-raro.json'), JSON.stringify({ name: 5, marks: { '0123456789ab': { x: 'NaN', z: 1 }, __proto__x: { x: 1, z: 1 }, abcdefabcdef: { x: 1e12, z: 1, world, icon: 'x', photos: ['../../e.png', 7] } } }));
+    [m] = (await b.list(meta)).marks;
+    assert.deepEqual([m.x, m.icon, m.photos.filter((p) => p.name.includes('/')).length], [30000000, 'lugar', 0]);
+    assert.equal(await a.photoPath(meta, { kind: 'private', name: '../marcas.json' }), null);
+    assert.equal(await a.photoPath(meta, { kind: 'group', name: '../x.png' }), null);
+
+    // Sin compartir el server no hay marcas del grupo.
+    await assert.rejects(a.save({ id: 'solo' }, { x: 1, z: 1, scope: 'group' }), /primero compartí/);
+    await assert.rejects(a.save(meta, { x: 'hola', z: 1, scope: 'private' }), /coordenadas/);
+  });
+
+  await test('Mapa: imágenes en otro hilo, chicas y con caché', async () => {
+    const { Maps } = core('maps.js');
+    const png = core('png');
+    const dir = path.join(tmp, 'mapa-server');
+    const reg = path.join(dir, 'world', 'region');
+    fs.mkdirSync(reg, { recursive: true });
+    const file = path.join(reg, 'r.0.0.mca');
+    fakeRegion(file);
+    const maps = new Maps({ dataDir: path.join(tmp, 'mapa-datos'), dir: () => dir, worldName: async () => 'world' });
+    const [big, small] = await Promise.all([maps.tileImage('s', 'overworld', 0, 0), maps.tileImage('s', 'overworld', 0, 0, { small: true })]);
+    assert.equal(maps.pool.broken, false);
+    assert.equal(png.decode(big.image).width, 512);
+    assert.equal(png.decode(small.image).width, 128);
+    assert.equal(await maps.tileImage('s', 'overworld', 5, 5), null);
+    // La región cambió: primero la imagen anterior y después la nueva.
+    fs.utimesSync(file, new Date(), new Date(Date.now() - 60000));
+    assert.equal((await maps.tileImage('s', 'overworld', 0, 0, { quick: true })).stale, true);
+    assert.equal((await maps.tileImage('s', 'overworld', 0, 0)).stale, false);
+    assert.equal((await maps.tileImage('s', 'overworld', 0, 0, { quick: true })).stale, false);
+    // Caché de una versión anterior, sin la imagen chica.
+    const little = maps.cacheFile('s', 'world', 'overworld', 0, 0).replace('.png', '.chica.png');
+    fs.rmSync(little);
+    assert.equal(png.decode((await maps.tileImage('s', 'overworld', 0, 0, { small: true, quick: true })).image).width, 128);
+    // Si los hilos no funcionan, se dibuja igual.
+    maps.pool.broken = true;
+    fs.utimesSync(file, new Date(), new Date(Date.now() - 90000));
+    assert.ok((await maps.tile('s', 'overworld', 0, 0)).length);
+  });
+
   await test('Voz: escribe la dirección sin pisar la que puso la persona', async () => {
     const voice = core('voice.js');
     const dir = path.join(tmp, 'voz');
@@ -536,6 +750,97 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     const { mergeByName } = core('stats.js');
     const list = mergeByName([{ uuid: 'a', name: 'toinco', hours: 4, mined: 10 }, { uuid: 'b', name: 'Toinco', hours: 1, mined: 5 }, { uuid: 'c', name: 'otro', hours: 2, mined: 1 }]);
     assert.deepEqual(list, [{ uuid: 'a', name: 'toinco', hours: 5, mined: 15 }, { uuid: 'c', name: 'otro', hours: 2, mined: 1 }]);
+  });
+
+  await test('Texturas: varios packs en Paper, uno solo en los demás', async () => {
+    const t = core('texturepacks');
+    const dir = path.join(tmp, 'texturas');
+    fs.mkdirSync(dir, { recursive: true });
+    const lookup = async (id) => ({ url: `https://cdn.modrinth.com/${id}.zip`, sha1: 'ab'.repeat(20) });
+    const opts = { binDir: path.join(__dirname, '..', 'bin'), lookup };
+    // Como lo dejaba una versión vieja: un solo pack, en server.properties.
+    let meta = { id: 'x', type: 'paper', releaseTime: '2026-09-15T00:00:00Z', resourcePack: { id: 'uno', title: 'Uno', required: false } };
+    let props = { 'resource-pack': 'https://cdn.modrinth.com/viejo.zip', 'resource-pack-sha1': 'cd'.repeat(20) };
+    const store = { dir: () => dir, properties: async () => props, setProps: async (_id, p) => (props = { ...props, ...p }), setFlags: async (_id, f) => (meta = { ...meta, ...f }) };
+    await t.beforeStart(store, { ...meta }, opts);
+    assert.equal(meta.resourcePack.packs[0].url, 'https://cdn.modrinth.com/viejo.zip');
+    assert.equal(props['resource-pack'], '');
+    await t.change(store, meta, { add: { id: 'dos', title: 'Dos' } }, opts);
+    await t.change(store, meta, { add: { id: 'dos', title: 'Dos' } }, opts);
+    assert.deepEqual(t.packsOf(meta).map((p) => p.id), ['uno', 'dos']);
+    const file = path.join(dir, 'plugins', t.PLUGIN, 'packs.txt');
+    let lines = fs.readFileSync(file, 'utf8').trim().split('\n');
+    assert.equal(lines[0], 'opcional');
+    assert.equal(lines.length, 3);
+    assert.ok(/^[0-9a-f-]{36}\t[0-9a-f]{40}\thttps:/.test(lines[2]));
+    assert.ok(fs.existsSync(path.join(dir, 'plugins', `${t.PLUGIN}.jar`)));
+    await t.change(store, meta, { required: true }, opts);
+    assert.ok(fs.readFileSync(file, 'utf8').startsWith('obligatorio'));
+    // Pasa a Fabric: queda el primero en server.properties y se va el plugin.
+    meta = { ...meta, type: 'fabric' };
+    await t.beforeStart(store, meta, opts);
+    assert.ok(props['resource-pack'].includes('viejo.zip') && props['require-resource-pack'] === true);
+    assert.ok(!fs.existsSync(path.join(dir, 'plugins', `${t.PLUGIN}.jar`)));
+    meta = { ...meta, type: 'paper' };
+    await t.change(store, meta, { remove: 'uno' }, opts);
+    await t.change(store, meta, { remove: 'dos' }, opts);
+    assert.equal(meta.resourcePack, null);
+    assert.equal(fs.readFileSync(file, 'utf8').trim(), 'opcional');
+  });
+
+  await test('Roles: un miembro mira y prende, pero no cambia nada', () => {
+    const roles = core('roles');
+    const preload = fs.readFileSync(path.join(__dirname, '..', 'src', 'main', 'preload.js'), 'utf8');
+    const calls = new Set([...preload.split('const EVENTS')[0].matchAll(/^  '([^']+)',$/gm)].map((m) => m[1]));
+    for (const c of roles.MEMBER_CALLS) assert.ok(calls.has(c), `${c} no existe`);
+    for (const c of ['server:start', 'server:stop', 'group:photos', 'group:openPhoto', 'group:vote', 'chat:send', 'shared:joinByCode']) assert.ok(roles.allowed(c), c);
+    // Nada que suene a cambiar el server puede colarse en la lista.
+    const verbs = /:(set(?!tings)|create|delete|remove|install|update|restore|command|ban|mute|kick|warn|unban|unmute|switch|import|add|save(?!s)|apply|rename|clean|change|share|invite)/;
+    const fine = new Set(['group:setPhotosPrivate', 'mc:update', 'update:install', 'settings:set', 'wake:set', 'web:set', 'marks:importPhotos', 'marks:remove', 'marks:save', 'photoGroups:create', 'photoGroups:rename', 'photoGroups:set']);
+    for (const c of roles.MEMBER_CALLS) assert.ok(!verbs.test(c) || fine.has(c), `${c} no debería estar permitido`);
+    for (const c of ['server:command', 'invites:setAdmin', 'group:addPhotos', 'photoGroups:remove', 'canal:nuevo']) assert.throws(() => roles.requireAllowed(c, [], false), /Solo un admin/);
+    assert.ok(roles.allowed('client:prepare', ['x', { sodium: true }]));
+    assert.ok(!roles.allowed('client:prepare', ['x', { forGroup: true }]));
+    assert.ok(roles.allowed('diagnose:fix', ['x', { kind: 'retry-tunnel' }]));
+    assert.ok(!roles.allowed('diagnose:fix', ['x', { kind: 'command', command: 'op yo' }]));
+    roles.requireAllowed('server:command', [], true);
+  });
+
+  await test('Roles: el dueño elige admins y no se puede quedar afuera', async () => {
+    const { Invites } = core('invites');
+    const inv = new Invites({ dir: path.join(tmp, 'roles') });
+    let data = { invitados: [{ nombre: 'Dueño', hash: 'a', admin: true }, { nombre: 'Amigo', hash: 'b' }] };
+    inv.read = async () => ({ sha: '1', data: JSON.parse(JSON.stringify(data)) });
+    inv.write = async (file) => (data = file.data);
+    await inv.setAdmin('amigo', true);
+    assert.deepEqual((await inv.list()).map((i) => [i.admin, i.owner]), [[true, true], [true, false]]);
+    await assert.rejects(inv.setAdmin('Dueño', false), /dueño/);
+    await assert.rejects(inv.remove('Dueño'), /dueño/);
+    await assert.rejects(inv.setAdmin('Nadie', true), /No hay nadie/);
+    await inv.setAdmin('Amigo', false);
+    assert.equal(data.invitados[1].admin, undefined);
+    await inv.setAdmin('Amigo', true);
+    await inv.remove('Amigo');
+    assert.equal(data.invitados.length, 1);
+  });
+
+  await test('Roles: el código dice si es admin, también sin internet', async () => {
+    const { GithubAccess, codeHash } = core('github');
+    const dir = path.join(tmp, 'roles-gh');
+    fs.mkdirSync(dir, { recursive: true });
+    const gh = new GithubAccess({ dataDir: dir });
+    gh.configured = () => true;
+    let list = [{ nombre: 'Amigo', hash: codeHash('BLOQ-1'), admin: true }];
+    gh.invited = async () => list;
+    assert.equal((await gh.check({ code: 'BLOQ-1' })).admin, true);
+    const online = gh.invited;
+    gh.invited = async () => { throw new Error('sin internet'); };
+    assert.equal((await gh.check()).admin, true);
+    gh.invited = online;
+    list = [{ nombre: 'Amigo', hash: codeHash('BLOQ-1') }];
+    assert.equal((await gh.check()).admin, false);
+    list = [];
+    assert.ok(!(await gh.check()).admin);
   });
 
   fs.rmSync(tmp, { recursive: true, force: true });

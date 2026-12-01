@@ -2371,8 +2371,122 @@ textarea {
   border-radius: 8px;
   overflow: hidden;
   background: var(--bg-2);
-  cursor: zoom-in;
   aspect-ratio: 16 / 10;
+}
+
+.photo-open {
+  display: block;
+  width: 100%;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  background: none;
+  color: inherit;
+  font: inherit;
+  cursor: zoom-in;
+}
+
+.photo-open[aria-pressed] {
+  cursor: pointer;
+}
+
+.photo-open:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: -2px;
+}
+
+.photo.picked {
+  border-color: var(--accent);
+  box-shadow: 0 0 0 2px var(--accent);
+}
+
+.photo.picked::after {
+  content: '✓';
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  background: var(--grass);
+  color: var(--grass-ink);
+  font-weight: 700;
+  line-height: 28px;
+  text-align: center;
+  pointer-events: none;
+}
+
+.photo.private {
+  border-color: var(--accent);
+  border-style: dashed;
+}
+
+.photo-save,
+.photo-lock {
+  position: absolute;
+  top: 6px;
+  right: 6px;
+  width: 28px;
+  height: 28px;
+  padding: 0;
+  border: 1px solid rgba(255, 255, 255, 0.25);
+  border-radius: 7px;
+  background: rgba(10, 13, 18, 0.72);
+  color: #fff;
+  font: inherit;
+  font-weight: 700;
+  cursor: pointer;
+}
+
+.photo-lock {
+  right: auto;
+  left: 6px;
+}
+
+.photo-lock:hover,
+.photo-lock:focus-visible,
+.photo-save:hover,
+.photo-save:focus-visible {
+  border-color: var(--accent);
+  background: rgba(10, 13, 18, 0.9);
+}
+
+.photo-save.saved {
+  color: var(--grass-hi);
+}
+
+.photo-groups,
+.photo-pick-bar {
+  flex-wrap: wrap;
+}
+
+.photo-groups .segmented {
+  flex-wrap: wrap;
+  max-width: 100%;
+}
+
+.photo-groups .segmented button {
+  max-width: 260px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.photo-pick-bar {
+  padding: 8px 10px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--panel-2);
+}
+
+.photo-save-list {
+  max-height: 260px;
+  overflow-y: auto;
+}
+
+.photo-save-list span {
+  min-width: 0;
+  overflow-wrap: anywhere;
 }
 
 .photo-img {
@@ -2764,4 +2878,86 @@ textarea {
 .photo-pop span {
   display: block;
   padding: 8px 12px;
+}
+
+/* Miembros: se ve todo, sin los botones que cambian cosas (ver role.js). */
+body.member .admin-only,
+body.member #new-server,
+body.member #empty-new,
+body.member #empty-wizard,
+body.member #app-wizard,
+body.member #mc-update-card,
+body.member #conn-open,
+body.member #conn-open-unlinked,
+body.member #invite,
+body.member #test-banner .btn,
+body.member #command-form,
+body.member #tab-chat .filter-bar,
+body.member #tab-people .switch-row,
+body.member #wl-form,
+body.member #wl-list .btn,
+body.member #skins-card,
+body.member #bedrock-card,
+body.member #agenda-form,
+body.member #agenda-list .btn,
+body.member #tab-group .card:has(#party-grid),
+body.member #photos-add,
+body.member #photos-add-private,
+body.member #photos-folder,
+body.member #photo-group-remove,
+body.member #welcome-save,
+body.member #tab-group .card:has(#modlog-list) > p,
+body.member #world-save,
+body.member #map-tools button:not([data-tool='move']):not([data-tool='mark']),
+body.member #map-spawn-undo,
+body.member #map-border-off,
+body.member #map-zones-save,
+body.member #map-zones .btn:last-child,
+body.member #world-new-toggle,
+body.member #world-new-form,
+body.member #world-list .btn,
+body.member #tab-world .card:has(#saves-list),
+body.member #tab-world .card:has(#reset-nether),
+body.member #tab-world .card:has(#prune-scan),
+body.member #tab-world .card:has(#pregen-start),
+body.member #map-install,
+body.member #tab-world .card:has(#version-select),
+body.member #type-card,
+body.member #mods-vanilla-change,
+body.member #modprofiles-row,
+body.member #mods-update-all,
+body.member #mods-add-file,
+body.member #mods-folder,
+body.member #mods-installed .btn,
+body.member #mods-add-result,
+body.member #rp-required-row,
+body.member #mods-search,
+body.member #mods-results,
+body.member #spark-find,
+body.member #optimize,
+body.member #tab-perf .card:has(#javatune-list),
+body.member #tab-backups > .switch-row,
+body.member #tab-backups > .row:has(#backup-now),
+body.member #backup-list .btn,
+body.member #tab-backups .card:has(#cloud-set),
+body.member #versions-list .btn,
+body.member #tab-settings > :not(.share-card),
+body.member #share-off,
+body.member #share-direct,
+body.member #share-invite,
+body.member #modal-disk .card,
+body.member #modal-app .card:has(#app-export),
+body.member #modal-app .field:has(#app-cf-key),
+body.member #profile-invited-save,
+body.member #modal-profile .row:has(#mod-warn),
+body.member #prep-group-row {
+  display: none !important;
+}
+
+body.member #map-zones input {
+  pointer-events: none;
+}
+
+.role-note {
+  margin: 0 4px 10px;
 }
