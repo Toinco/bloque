@@ -9,6 +9,7 @@ const { ensureJava } = require('./java');
 const { MODRINTH, identifyFiles, projectsInfo, TARGETS, latestVersion, primaryFile } = require('./addons');
 const { minecraftDir } = require('./world');
 const nbt = require('./nbt');
+const personalMod = require('./personal');
 
 const execFileAsync = promisify(execFile);
 
@@ -166,12 +167,16 @@ async function clientMods(serverDir, meta) {
   const sideOf = Object.fromEntries(projects.map((p) => [p.id, p.client_side]));
   const copy = [];
   const unknown = [];
+  const byProject = new Map();
   for (const [hash, file] of Object.entries(hashes)) {
     const version = versions[hash];
     if (!version) unknown.push(file);
-    else if (sideOf[version.project_id] !== 'unsupported') copy.push(file);
+    else if (sideOf[version.project_id] !== 'unsupported') {
+      copy.push(file);
+      byProject.set(version.project_id, file);
+    }
   }
-  return { copy, unknown };
+  return { copy, unknown, projects: byProject };
 }
 
 // ---------- Extras del lado del jugador ----------
@@ -287,6 +292,25 @@ async function setGameOptions(file, changes) {
   await fs.promises.writeFile(file, `${out.join('\n')}\n`);
 }
 
+// Prende los packs de texturas propios en options.txt (arriba de todo, que es
+// el final de la lista) y saca los que se quitaron. Los que prendió cada uno a
+// mano se quedan como estaban.
+async function setResourcePacks(file, add, removed) {
+  let current = ['vanilla'];
+  try {
+    const line = (await fs.promises.readFile(file, 'utf8')).split(/\r?\n/).find((l) => l.startsWith('resourcePacks:'));
+    if (line) {
+      const parsed = JSON.parse(line.slice('resourcePacks:'.length));
+      if (Array.isArray(parsed)) current = parsed.map(String);
+    }
+  } catch {
+    // Sin opciones todavía: el juego arranca con vanilla.
+  }
+  const drop = new Set([...removed, ...add].map((n) => `file/${n}`));
+  const list = [...current.filter((p) => !drop.has(p)), ...add.map((n) => `file/${n}`)];
+  await setGameOptions(file, { resourcePacks: JSON.stringify(list) });
+}
+
 // ---------- Extras que recomienda el grupo ----------
 
 const GROUP_EXTRAS = 'extras.json';
@@ -340,9 +364,15 @@ async function prepareClient({ meta, serverDir, dataDir, address, extras = {}, o
   const supported = extrasSupported(meta);
   const chosen = new Set(Array.isArray(extras.companions) ? extras.companions : []);
   const companions = supported && chosen.size ? (await companionList(serverDir, meta)).filter((c) => chosen.has(c.id)) : [];
-  const wantsExtras = supported && Boolean(extras.sodium || extras.iris || companions.length);
+  // Lo que eligió cada uno "solo para mí" (ver personal.js).
+  const personal = Array.isArray(extras.personal) ? extras.personal.filter((i) => i && /^[\w-]+$/.test(String(i.id || ''))) : [];
+  const myLoader = personalMod.modLoader(meta);
+  const myMods = myLoader ? personal.filter((i) => i.kind === 'mod') : [];
+  const myShaders = supported && personalMod.shadersSupported(meta) ? personal.filter((i) => i.kind === 'shader') : [];
+  const myPacks = personal.filter((i) => i.kind === 'resourcepack');
+  const wantsExtras = Boolean((supported && (extras.sodium || extras.iris || companions.length)) || myMods.length || myShaders.length);
   // Con extras en un server sin mods, el perfil del jugador va con Fabric.
-  const loaderMeta = wantsExtras && meta.type !== 'fabric' && meta.type !== 'neoforge' ? { ...meta, type: 'fabric', loaderVersion: null } : meta;
+  const loaderMeta = wantsExtras && myLoader === 'fabric' && meta.type !== 'fabric' ? { ...meta, type: 'fabric', loaderVersion: null } : meta;
   const versionId = await installLoader(loaderMeta, mcDir, dataDir, onProgress);
   const safeName = meta.name.replace(/[\\/:*?"<>|]/g, '').trim() || 'Server';
   const gameDir = common ? mcDir : path.join(mcDir, 'bloque', `${safeName}-${meta.id.slice(-6)}`);
@@ -360,11 +390,16 @@ async function prepareClient({ meta, serverDir, dataDir, address, extras = {}, o
   const failed = [];
   const added = [];
   const extraFiles = [];
+  const personalFiles = [];
+  const previous = (await readJson(path.join(gameDir, MANIFEST))) || { server: [], extras: [], personal: [] };
   try {
     // Saca solo lo que puso Bloque la vez anterior: los mods que agregó cada
-    // uno por su cuenta se quedan.
-    const previous = (await readJson(path.join(gameDir, MANIFEST))) || { server: [], extras: [] };
+    // uno por su cuenta (a mano) se quedan.
     for (const file of [...(previous.server || []), ...(previous.extras || [])]) await fs.promises.rm(path.join(modsDir, path.basename(file)), { force: true });
+    for (const rel of previous.personal || []) {
+      const [dir, name] = String(rel).split('/');
+      if (['resourcepacks', 'shaderpacks'].includes(dir) && name) await fs.promises.rm(path.join(gameDir, dir, path.basename(name)), { force: true });
+    }
     if (mods.copy.length || wantsExtras) await fs.promises.mkdir(modsDir, { recursive: true });
     for (const file of mods.copy) await fs.promises.copyFile(path.join(serverDir, TARGETS[meta.type].dir, file), path.join(modsDir, file));
   } catch (err) {
@@ -373,8 +408,11 @@ async function prepareClient({ meta, serverDir, dataDir, address, extras = {}, o
   }
   if (wantsExtras) {
     onProgress({ step: 'client-extras' });
-    const loaders = [extrasLoader(meta)];
-    const state = new Map();
+    const loaders = [myLoader];
+    // Los mods que ya trae el server no se bajan de nuevo (dos versiones del
+    // mismo mod hacen que el juego no arranque).
+    const state = new Map(mods.projects || []);
+    const fromServer = new Set(state.keys());
     const opts = { loaders, mcVersion: meta.mcVersion, dest: modsDir, state };
     const add = async (what, label) => {
       try {
@@ -387,40 +425,77 @@ async function prepareClient({ meta, serverDir, dataDir, address, extras = {}, o
         return false;
       }
     };
-    // Iris primero: trae el Sodium exacto que necesita.
-    const iris = extras.iris && (await add({ project: 'iris' }, 'Iris'));
+    // Iris primero: trae el Sodium exacto que necesita. Los shaders propios
+    // también lo necesitan.
+    const iris = supported && Boolean(extras.iris || myShaders.length) && (await add({ project: 'iris' }, 'Iris'));
     if (iris) added.push('Sodium');
-    if (extras.sodium && !iris) await add({ project: 'sodium' }, 'Sodium');
+    if (supported && extras.sodium && !iris) await add({ project: 'sodium' }, 'Sodium');
     for (const c of companions) {
       const version = await companionVersion(c, meta, loaders).catch(() => null);
       await add(version ? { version } : { project: c.id }, c.title);
     }
+    for (const m of myMods) await add({ project: m.id }, m.title || m.id);
     // Casi todos los mods de Fabric la usan, aunque no todos lo digan.
     if (loaders[0] === 'fabric') await downloadClientMod({ project: 'P7dR8mSH' }, opts).catch((err) => failed.push(`Fabric API: ${err.message}`));
-    extraFiles.push(...state.values());
+    for (const [project, file] of state) if (!fromServer.has(project)) extraFiles.push(file);
 
     if (iris) {
       // Iris dibuja con OpenGL: con Vulkan los shaders no cargan (26.2+).
       const released = meta.releaseTime ? Date.parse(meta.releaseTime) : Infinity;
       if (released >= Date.parse('2026-03-01')) await setGameOptions(path.join(gameDir, 'options.txt'), { preferredGraphicsBackend: '"opengl"' });
+      const getShader = async (project) => {
+        const version = await latestVersion(project, { type: 'fabric', mcVersion: meta.mcVersion }, meta.mcVersion, ['iris', 'optifine']);
+        if (!version) throw new Error(`todavía no salió para la ${meta.mcVersion}`);
+        const file = primaryFile(version);
+        const pack = path.basename(file.filename);
+        await downloadFile(file.url, path.join(gameDir, 'shaderpacks', pack), { sha1: file.hashes.sha1 });
+        return pack;
+      };
+      let active = null;
       if (extras.shader && SHADERS[extras.shader]) {
         const label = SHADERS[extras.shader];
         try {
-          const version = await latestVersion(extras.shader, { type: 'fabric', mcVersion: meta.mcVersion }, meta.mcVersion, ['iris', 'optifine']);
-          if (!version) throw new Error(`todavía no salió para la ${meta.mcVersion}`);
-          const file = primaryFile(version);
-          const pack = path.basename(file.filename);
-          await downloadFile(file.url, path.join(gameDir, 'shaderpacks', pack), { sha1: file.hashes.sha1 });
-          await fs.promises.mkdir(path.join(gameDir, 'config'), { recursive: true });
-          await fs.promises.writeFile(path.join(gameDir, 'config', 'iris.properties'), `shaderPack=${pack}\nenableShaders=true\n`);
+          active = await getShader(extras.shader);
           added.push(label);
         } catch (err) {
           failed.push(`${label}: ${err.message}`);
         }
       }
+      for (const s of myShaders) {
+        try {
+          const pack = await getShader(s.id);
+          personalFiles.push(`shaderpacks/${pack}`);
+          if (!active) active = pack;
+          added.push(s.title || s.id);
+        } catch (err) {
+          failed.push(`${s.title || s.id}: ${err.message}`);
+        }
+      }
+      if (active) {
+        await fs.promises.mkdir(path.join(gameDir, 'config'), { recursive: true });
+        await fs.promises.writeFile(path.join(gameDir, 'config', 'iris.properties'), `shaderPack=${active}\nenableShaders=true\n`);
+      }
     }
   }
-  await fs.promises.writeFile(path.join(gameDir, MANIFEST), JSON.stringify({ server: mods.copy, extras: extraFiles }, null, 2));
+  // Packs de texturas propios: se bajan y quedan prendidos en el juego.
+  const packFiles = [];
+  for (const p of myPacks) {
+    try {
+      const version = await latestVersion(p.id, { type: 'fabric', mcVersion: meta.mcVersion }, meta.mcVersion, ['minecraft']);
+      if (!version) throw new Error(`todavía no salió para la ${meta.mcVersion}`);
+      const file = primaryFile(version);
+      const name = path.basename(file.filename);
+      await downloadFile(file.url, path.join(gameDir, 'resourcepacks', name), { sha1: file.hashes.sha1 });
+      personalFiles.push(`resourcepacks/${name}`);
+      packFiles.push(name);
+      added.push(p.title || p.id);
+    } catch (err) {
+      failed.push(`${p.title || p.id}: ${err.message}`);
+    }
+  }
+  const oldPacks = (previous.personal || []).filter((r) => String(r).startsWith('resourcepacks/')).map((r) => String(r).slice('resourcepacks/'.length));
+  if (packFiles.length || oldPacks.length) await setResourcePacks(path.join(gameDir, 'options.txt'), packFiles, oldPacks).catch(() => {});
+  await fs.promises.writeFile(path.join(gameDir, MANIFEST), JSON.stringify({ server: mods.copy, extras: extraFiles, personal: personalFiles }, null, 2));
   if (common) return { versionId, gameDir, mods: mods.copy.length, unknown: mods.unknown, extras: added, failed, common };
 
   if (address) {
@@ -536,8 +611,8 @@ async function syncFromShared(sharedFolder, meta, knownHash) {
   await fs.promises.mkdir(modsDir, { recursive: true });
   for (const old of previous.server || []) if (!info.mods.some((m) => m.file === old)) await fs.promises.rm(path.join(modsDir, path.basename(old)), { force: true });
   for (const m of info.mods) await fs.promises.copyFile(path.join(sharedFolder, 'cliente', 'mods', m.file), path.join(modsDir, m.file));
-  await fs.promises.writeFile(path.join(gameDir, MANIFEST), JSON.stringify({ server: info.mods.map((m) => m.file), extras: previous.extras || [] }, null, 2));
+  await fs.promises.writeFile(path.join(gameDir, MANIFEST), JSON.stringify({ server: info.mods.map((m) => m.file), extras: previous.extras || [], personal: previous.personal || [] }, null, 2));
   return { changed: true, hash: info.hash, count: info.mods.length };
 }
 
-module.exports = { companionList, readGroupExtras, writeGroupExtras, setGameOptions, launcherRunning, prepareClient, serversDat, extrasSupported, publishClientMods, syncFromShared, gameDirFor, SHADERS };
+module.exports = { companionList, readGroupExtras, writeGroupExtras, setGameOptions, setResourcePacks, launcherRunning, prepareClient, serversDat, extrasSupported, publishClientMods, syncFromShared, gameDirFor, SHADERS };

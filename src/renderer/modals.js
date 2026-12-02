@@ -435,26 +435,109 @@ function finishWizard() {
 
 // ---------- "Preparar mi Minecraft" ----------
 
-async function prepareClient() {
+// Lo propio ("solo para mí") y lo del grupo ("para todos") van separados:
+// lo propio se instala solo en esta compu; lo del grupo es una recomendación
+// que solo pueden hacer los admins.
+const personal = { kind: 'mod', items: [], results: [], mods: true, shaders: true, query: '' };
+const PERSONAL_KINDS = { mod: 'Mod', resourcepack: 'Texturas', shader: 'Shader' };
+
+function shaderOptions(select, shaders, none) {
+  select.replaceChildren(new Option(none, ''), ...Object.entries(shaders || {}).map(([k, label]) => new Option(label, k)));
+}
+
+function renderPersonal() {
+  for (const b of $('prep-personal-kinds').querySelectorAll('button')) {
+    const kind = b.dataset.kind;
+    b.classList.toggle('active', kind === personal.kind);
+    b.hidden = (kind === 'mod' && !personal.mods) || (kind === 'shader' && !personal.shaders);
+  }
+  $('prep-personal-list').replaceChildren(
+    ...(personal.items.length
+      ? personal.items.map((item) => {
+          const row = el('div', 'item');
+          const icon = el('img', 'addon-icon');
+          icon.alt = '';
+          if (item.icon && item.icon.startsWith('https://cdn.modrinth.com/')) icon.src = item.icon;
+          const remove = el('button', 'btn btn-ghost', 'Quitar');
+          remove.type = 'button';
+          remove.addEventListener('click', async () => {
+            const items = await run(() => api.call('personal:remove', selected().id, item.id));
+            if (items) {
+              personal.items = items;
+              renderPersonal();
+            }
+          });
+          row.append(icon, el('span', 'item-name', item.title), el('span', 'badge', PERSONAL_KINDS[item.kind] || 'Mod'), remove);
+          return row;
+        })
+      : [emptyRow('Todavía no elegiste nada propio.')]),
+  );
+  const have = new Set(personal.items.map((i) => i.id));
+  $('prep-personal-results').replaceChildren(
+    ...(personal.results === null
+      ? [emptyRow('Buscando…')]
+      : personal.results.map((hit) => {
+          const row = el('div', 'item');
+          const icon = el('img', 'addon-icon');
+          icon.alt = '';
+          if (hit.icon && hit.icon.startsWith('https://cdn.modrinth.com/')) icon.src = hit.icon;
+          const text = el('div', 'addon-text');
+          text.append(el('span', 'addon-title', hit.title), el('span', 'addon-desc', hit.description));
+          const add = el('button', have.has(hit.id) ? 'btn btn-ghost' : 'mc-btn mc-green', have.has(hit.id) ? 'Agregado' : 'Agregar');
+          add.type = 'button';
+          add.disabled = have.has(hit.id);
+          add.addEventListener('click', async () => {
+            const items = await run(() => api.call('personal:add', selected().id, { id: hit.id, title: hit.title, kind: hit.kind, icon: hit.icon }));
+            if (items) {
+              personal.items = items;
+              renderPersonal();
+            }
+          });
+          row.append(icon, text, add);
+          return row;
+        })),
+  );
+}
+
+async function searchPersonal(query) {
+  const server = selected();
+  if (!server) return;
+  const kind = personal.kind;
+  personal.query = query;
+  personal.results = null;
+  renderPersonal();
+  const results = await run(() => api.call('personal:search', server.id, query, kind));
+  if (personal.kind !== kind || personal.query !== query) return;
+  personal.results = results || [];
+  if (results && !results.length) $('prep-personal-results').replaceChildren(emptyRow('No encontré nada para esta versión.'));
+  else renderPersonal();
+}
+
+async function prepareClient(focusMine) {
   const server = selected();
   if (!server) return;
   $('prepare-text').textContent =
     `Bloque deja tu Minecraft listo para este server: un perfil "${server.name} (Bloque)" en el launcher oficial, con la versión ${server.mcVersion}` +
     `${server.type === 'vanilla' || isPaper(server) ? '' : `, ${typeLabel(server.type)} y los mods que hacen falta`}, y el server en la lista para entrar.\n\nJugás con tu propia cuenta. Cerrá el launcher de Minecraft antes de seguir.`;
-  const info = await run(() => api.call('client:extras', server.id));
+  const [info, mine] = await Promise.all([run(() => api.call('client:extras', server.id)), run(() => api.call('personal:list', server.id))]);
   $('prepare-extras').hidden = !(info && info.supported);
   if (info && info.supported) {
-    $('prep-shader').replaceChildren(new Option('Sin shader por ahora', ''), ...Object.entries(info.shaders).map(([k, label]) => new Option(label, k)));
+    shaderOptions($('prep-shader'), info.shaders, 'Sin shader por ahora');
+    shaderOptions($('prep-group-shader'), info.shaders, 'Sin shader');
   }
-  // Lo que eligió el grupo viene marcado.
-  const group = info && info.group ? info.group.extras : null;
-  if (group) {
-    $('prep-sodium').checked = Boolean(group.sodium);
-    $('prep-iris').checked = Boolean(group.iris);
-    $('prep-shader').value = group.shader || '';
-  }
-  $('prep-group').checked = false;
-  $('prep-group-row').hidden = !(info && info.shared);
+  // Lo que recomendó el grupo viene marcado (cada uno lo puede cambiar).
+  const group = info && info.group ? info.group : null;
+  const g = group ? group.extras : null;
+  $('prep-sodium').checked = Boolean(g && g.sodium);
+  $('prep-iris').checked = Boolean(g && g.iris);
+  $('prep-shader').value = (g && g.shader) || '';
+  $('prep-group-note').hidden = !group;
+  if (group) $('prep-group-note').textContent = `El grupo recomienda: ${group.text}${group.by ? ` (lo eligió ${group.by})` : ''}. Viene marcado, pero podés cambiarlo para vos.`;
+  // "Para todo el grupo": solo admins y solo en servers compartidos.
+  $('prep-group-panel').hidden = !(info && info.shared && info.supported && isAdmin());
+  $('prep-group-sodium').checked = Boolean(g && g.sodium);
+  $('prep-group-iris').checked = Boolean(g && g.iris);
+  $('prep-group-shader').value = (g && g.shader) || '';
   const companions = (info && info.companions) || [];
   $('prep-companions').hidden = !companions.length;
   $('prep-companions-list').replaceChildren(
@@ -470,10 +553,36 @@ async function prepareClient() {
   );
   const sync = () => {
     $('prep-shader').disabled = !$('prep-iris').checked;
+    $('prep-group-shader').disabled = !$('prep-group-iris').checked;
   };
   $('prep-iris').onchange = sync;
+  $('prep-group-iris').onchange = sync;
   sync();
+  personal.items = (mine && mine.items) || [];
+  personal.mods = Boolean(mine && mine.mods);
+  personal.shaders = Boolean(mine && mine.shaders);
+  if ((personal.kind === 'mod' && !personal.mods) || (personal.kind === 'shader' && !personal.shaders)) personal.kind = 'resourcepack';
+  personal.results = [];
+  personal.query = '';
+  $('prep-personal-query').value = '';
+  renderPersonal();
   openModal('modal-prepare');
+  if (focusMine === true) $('prep-personal').scrollIntoView({ block: 'start' });
+}
+
+async function saveGroupExtras() {
+  const server = selected();
+  if (!server) return;
+  const extras = {
+    sodium: $('prep-group-sodium').checked,
+    iris: $('prep-group-iris').checked,
+    shader: $('prep-group-iris').checked ? $('prep-group-shader').value : '',
+  };
+  const group = await run(() => api.call('client:groupExtras', server.id, extras));
+  if (!group) return;
+  $('prep-group-note').hidden = false;
+  $('prep-group-note').textContent = `El grupo recomienda: ${group.text}. A los demás les llega un aviso.`;
+  toast('Listo: se lo recomendaste a todo el grupo.');
 }
 
 async function runPrepare() {
@@ -486,7 +595,6 @@ async function runPrepare() {
         iris: $('prep-iris').checked,
         shader: $('prep-iris').checked ? $('prep-shader').value : '',
         companions: [...$('prep-companions-list').querySelectorAll('input:checked')].map((b) => b.dataset.project),
-        forGroup: !$('prep-group-row').hidden && $('prep-group').checked,
       };
   extras.target = $('prep-target').value;
   const result = await withBusy('Preparando tu Minecraft…', () => api.call('client:prepare', server.id, extras));
@@ -576,7 +684,23 @@ function bindModalEvents() {
     }
   });
 
-  $('prepare-client').addEventListener('click', prepareClient);
+  $('prepare-client').addEventListener('click', () => prepareClient());
+  $('mods-mine-open').addEventListener('click', () => prepareClient(true));
+  $('prep-group-save').addEventListener('click', saveGroupExtras);
+  $('prep-personal-search').addEventListener('submit', (event) => {
+    event.preventDefault();
+    searchPersonal($('prep-personal-query').value.trim());
+  });
+  for (const b of $('prep-personal-kinds').querySelectorAll('button')) {
+    b.addEventListener('click', () => {
+      if (personal.kind === b.dataset.kind) return;
+      personal.kind = b.dataset.kind;
+      personal.results = [];
+      personal.query = '';
+      renderPersonal();
+      searchPersonal($('prep-personal-query').value.trim());
+    });
+  }
   $('prepare-go').addEventListener('click', runPrepare);
   $('prepare-cancel').addEventListener('click', () => closeModal('modal-prepare'));
   $('findings-close').addEventListener('click', () => closeModal('modal-findings'));

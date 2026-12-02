@@ -796,11 +796,14 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     for (const c of ['server:start', 'server:stop', 'group:photos', 'group:openPhoto', 'group:vote', 'chat:send', 'shared:joinByCode']) assert.ok(roles.allowed(c), c);
     // Nada que suene a cambiar el server puede colarse en la lista.
     const verbs = /:(set(?!tings)|create|delete|remove|install|update|restore|command|ban|mute|kick|warn|unban|unmute|switch|import|add|save(?!s)|apply|rename|clean|change|share|invite)/;
-    const fine = new Set(['group:setPhotosPrivate', 'mc:update', 'update:install', 'settings:set', 'wake:set', 'web:set', 'connection:set', 'servers:setRam', 'marks:importPhotos', 'marks:remove', 'marks:save', 'photoGroups:create', 'photoGroups:rename', 'photoGroups:set']);
+    const fine = new Set(['group:setPhotosPrivate', 'mc:update', 'update:install', 'settings:set', 'wake:set', 'web:set', 'connection:set', 'servers:setRam', 'marks:importPhotos', 'marks:remove', 'marks:save', 'photoGroups:create', 'photoGroups:rename', 'photoGroups:set', 'personal:add', 'personal:remove']);
     for (const c of roles.MEMBER_CALLS) assert.ok(!verbs.test(c) || fine.has(c), `${c} no debería estar permitido`);
     for (const c of ['server:command', 'invites:setAdmin', 'group:addPhotos', 'photoGroups:remove', 'canal:nuevo']) assert.throws(() => roles.requireAllowed(c, [], false), /Solo un admin/);
     assert.ok(roles.allowed('client:prepare', ['x', { sodium: true }]));
     assert.ok(!roles.allowed('client:prepare', ['x', { forGroup: true }]));
+    // Lo propio sí; recomendarle extras a todo el grupo, no.
+    for (const c of ['personal:list', 'personal:search', 'personal:add', 'personal:remove']) assert.ok(roles.allowed(c), c);
+    assert.throws(() => roles.requireAllowed('client:groupExtras', ['x', { sodium: true }], false), /Solo un admin/);
     assert.ok(roles.allowed('connection:set', ['x', { mode: 'tailscale' }]));
     assert.ok(!roles.allowed('connection:set', ['x', { mode: 'tailscale', port: 25570 }]));
     assert.ok(roles.allowed('diagnose:fix', ['x', { kind: 'retry-tunnel' }]));
@@ -1023,6 +1026,38 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     const { javaChoice } = core('runner');
     assert.strictEqual(javaChoice({ javaMajor: 25, javaOverride: { major: 21, gc: 'zgc' } }).major, 25);
     assert.strictEqual(javaChoice({ javaMajor: 21, javaOverride: { major: 25, gc: 'g1' } }).major, 25);
+  });
+
+  await test('Solo para mí: la lista es de cada compu y de cada server', async () => {
+    const personal = core('personal');
+    const dir = path.join(tmp, 'personal');
+    const paper = { id: 'srv-a', type: 'paper', mcVersion: '1.21.4', releaseTime: '2024-12-03T10:12:57+00:00' };
+    const forge = { id: 'srv-b', type: 'forge', mcVersion: '1.20.1', releaseTime: '2023-06-12T13:25:51+00:00' };
+    assert.strictEqual(personal.modLoader(paper), 'fabric');
+    assert.strictEqual(personal.modLoader(forge), 'forge');
+    assert.ok(personal.shadersSupported(paper));
+    assert.ok(!personal.shadersSupported(forge));
+    await personal.add(dir, paper, { id: 'AANobbMI', title: 'Sodium', kind: 'mod' });
+    await personal.add(dir, paper, { id: 'faithful-32x', title: 'Faithful', kind: 'resourcepack' });
+    await personal.add(dir, paper, { id: 'AANobbMI', title: 'Sodium', kind: 'mod' });
+    await assert.rejects(personal.add(dir, forge, { id: 'bsl-shaders', kind: 'shader' }), /shaders no andan/);
+    await assert.rejects(personal.add(dir, paper, { id: '../../x', kind: 'mod' }), /Modrinth/);
+    assert.deepStrictEqual((await personal.list(dir, 'srv-a')).map((i) => i.id), ['AANobbMI', 'faithful-32x']);
+    assert.deepStrictEqual(await personal.list(dir, 'srv-b'), []);
+    await personal.remove(dir, 'srv-a', 'AANobbMI');
+    assert.deepStrictEqual((await personal.list(dir, 'srv-a')).map((i) => i.id), ['faithful-32x']);
+  });
+
+  await test('Solo para mí: los packs de texturas propios quedan prendidos sin tocar los demás', async () => {
+    const { setResourcePacks } = core('client');
+    const file = path.join(tmp, 'options-rp.txt');
+    fs.writeFileSync(file, 'fov:0.5\nresourcePacks:["vanilla","file/MiPack.zip","file/Viejo.zip"]\nlang:es_ar\n');
+    await setResourcePacks(file, ['Faithful.zip'], ['Viejo.zip']);
+    const text = fs.readFileSync(file, 'utf8');
+    assert.ok(text.includes('resourcePacks:["vanilla","file/MiPack.zip","file/Faithful.zip"]'), text);
+    assert.ok(text.includes('fov:0.5') && text.includes('lang:es_ar'));
+    await setResourcePacks(file, ['Faithful.zip'], ['Faithful.zip']);
+    assert.ok(fs.readFileSync(file, 'utf8').includes('resourcePacks:["vanilla","file/MiPack.zip","file/Faithful.zip"]'));
   });
 
   await test('Panel web: con un código nuevo se puede volver a probar', () => {

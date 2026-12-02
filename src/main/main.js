@@ -23,7 +23,8 @@ const { diagnose } = require('./core/diagnose');
 const disk = require('./core/disk');
 const tools = require('./core/tools');
 const modpacks = require('./core/modpacks');
-const { prepareClient, writeGroupExtras } = require('./core/client');
+const { prepareClient, writeGroupExtras, readGroupExtras } = require('./core/client');
+const personal = require('./core/personal');
 const { addLocalFiles, checkCompat, search: searchAddons, installDatapack, listDatapacks, removeDatapack, resourcePackInfo, updateAll, supportsAddons } = require('./core/addons');
 const texturepacks = require('./core/texturepacks');
 const { createFeatures } = require('./features');
@@ -1102,7 +1103,7 @@ function registerIpc() {
       serverDir: store.dir(id),
       dataDir: store.dataDir,
       address: await addressFor(meta),
-      extras: extras || {},
+      extras: { ...(extras || {}), personal: await personal.list(store.dataDir, id) },
       onProgress: (p) => send('install:progress', p),
     });
     if (extras && extras.forGroup && meta.shared) {
@@ -1111,6 +1112,24 @@ function registerIpc() {
     }
     activity.log(meta, 'client').catch(() => {});
     return result;
+  });
+
+  // "Solo para mí": mods, texturas y shaders del juego propio. Se guardan en
+  // esta compu y se instalan al tocar "Preparar mi Minecraft".
+  handle('personal:list', async (id) => {
+    const meta = await store.get(id);
+    return { items: await personal.list(store.dataDir, id), mods: Boolean(personal.modLoader(meta)), shaders: personal.shadersSupported(meta) };
+  });
+  handle('personal:search', async (id, query, kind) => personal.search(await store.get(id), query, kind));
+  handle('personal:add', async (id, item) => personal.add(store.dataDir, await store.get(id), item));
+  handle('personal:remove', (id, project) => personal.remove(store.dataDir, id, String(project || '')));
+  // "Para todos": los extras que se le recomiendan a todo el grupo (solo admins).
+  handle('client:groupExtras', async (id, extras) => {
+    const meta = await store.get(id);
+    if (!meta.shared) throw new Error('Este server no está compartido con un grupo.');
+    const me = await shared.me();
+    await writeGroupExtras(meta.shared.folder, extras || {}, { by: await myShortName(), machineId: me.id });
+    return readGroupExtras(meta.shared.folder);
   });
 
   handle('tunnel:state', () => tunnel.state());

@@ -116,7 +116,19 @@
     await denied('backups:restore', id, 'x');
     await denied('invites:setAdmin', 'yo', true);
     await denied('client:prepare', id, { forGroup: true });
+    await denied('client:groupExtras', id, { sodium: true });
     await denied('diagnose:fix', id, { kind: 'ram', ramMb: 1024 });
+  });
+  await check('Puede elegir mods, texturas y shaders solo para él, pero no para todos', async () => {
+    const info = await window.bloque.call('personal:list', id);
+    if (!Array.isArray(info.items)) throw new Error('sin lista');
+    await tab('mods');
+    shows('mods-mine-open');
+    document.getElementById('mods-mine-open').click();
+    await wait(1500);
+    shows('prep-personal', 'prep-personal-search');
+    hides('prep-group-panel');
+    closeModal('modal-prepare');
   });
   await check('Puede votar', async () => Boolean(await window.bloque.call('group:vote', id, '21:30')));
   await check('El código BLOQUE-… se puede pegar entero', async () => {

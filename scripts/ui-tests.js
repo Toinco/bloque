@@ -308,6 +308,16 @@
     return shown;
   });
 
+  await check('Preparar mi Minecraft: "solo para vos" separado de "para todo el grupo"', async () => {
+    await tab('mods');
+    if (!visible('mods-mine-open')) throw new Error('falta el botón Solo para mí');
+    document.getElementById('mods-mine-open').click();
+    await wait(1500);
+    for (const id of ['prepare-mine', 'prep-personal', 'prep-personal-search']) if (!visible(id)) throw new Error(`falta ${id}`);
+    // El server de prueba no está compartido: no hay nada que recomendar al grupo.
+    if (visible('prep-group-panel')) throw new Error('se ve el panel del grupo');
+    closeModal('modal-prepare');
+  });
   await check('Sin errores en la consola de la ventana', () => !(window.__bloqueErrors || []).length || (() => { throw new Error(window.__bloqueErrors.join(' | ')); })());
 
   return { passed, failed, log };

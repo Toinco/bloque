@@ -113,6 +113,11 @@ const MEMBER_CALLS = new Set([
   'photoGroups:set',
   // Su propia compu y su propio juego
   'client:prepare',
+  // Mods, texturas y shaders solo para su juego (no los ve nadie más)
+  'personal:add',
+  'personal:list',
+  'personal:remove',
+  'personal:search',
   'clipboard:copy',
   'diagnose:fix',
   'open:external',

@@ -581,6 +581,10 @@
             (plugins) o a Fabric, Forge o NeoForge (mods): el mundo se mantiene.
             <button id="mods-vanilla-change" type="button" class="btn">Cambiar el tipo de este server</button>
           </p>
+          <p id="mods-mine" class="note">
+            Esto es para todos: cambia el server. ¿Querés mods, texturas o shaders solo para vos?
+            <button id="mods-mine-open" type="button" class="btn">Solo para mí</button>
+          </p>
           <div id="mods-body" class="panel">
             <div id="modprofiles-row" class="row profiles-row" hidden>
               <span class="field-label">Perfil</span>
@@ -1439,19 +1443,49 @@
       <div class="dialog dialog-narrow" role="dialog" aria-modal="true" aria-labelledby="prepare-title">
         <h2 id="prepare-title" class="pixel-title">Preparar mi Minecraft</h2>
         <p id="prepare-text" class="pre-line"></p>
-        <div id="prepare-extras" class="panel">
-          <strong>Extras para tu juego (opcional)</strong>
-          <label class="check-row"><input id="prep-sodium" type="checkbox" /> Sodium: muchos más FPS</label>
-          <label class="check-row"><input id="prep-iris" type="checkbox" /> Iris: para usar shaders</label>
-          <select id="prep-shader" aria-label="Shader">
-            <option value="">Sin shader por ahora</option>
-          </select>
-          <p class="muted small">Los shaders se ven solo en la compu que los instala: cada amigo tiene que tocar "Preparar mi Minecraft" en la suya. En el juego se prenden y apagan con la tecla K.</p>
-          <div id="prep-companions" class="panel" hidden>
-            <strong>Mods para que anden los plugins del server</strong>
-            <div id="prep-companions-list"></div>
+        <div id="prepare-mine" class="panel">
+          <strong>Solo para vos</strong>
+          <p class="muted small">Esto se instala únicamente en tu juego, en esta compu. No cambia el server ni lo que tienen los demás.</p>
+          <p id="prep-group-note" class="note small" hidden></p>
+          <div id="prepare-extras">
+            <label class="check-row"><input id="prep-sodium" type="checkbox" /> Sodium: muchos más FPS</label>
+            <label class="check-row"><input id="prep-iris" type="checkbox" /> Iris: para usar shaders</label>
+            <select id="prep-shader" aria-label="Shader">
+              <option value="">Sin shader por ahora</option>
+            </select>
+            <p class="muted small">En el juego los shaders se prenden y apagan con la tecla K.</p>
+            <div id="prep-companions" class="panel" hidden>
+              <strong>Mods para que anden los plugins del server</strong>
+              <div id="prep-companions-list"></div>
+            </div>
           </div>
-          <label id="prep-group-row" class="check-row"><input id="prep-group" type="checkbox" /> Recomendarle estos extras a todo el grupo</label>
+          <div id="prep-personal">
+            <strong>Mis mods, texturas y shaders</strong>
+            <div id="prep-personal-list" class="list"></div>
+            <div id="prep-personal-kinds" class="segmented" role="group">
+              <button type="button" data-kind="mod" class="active">Mods</button>
+              <button type="button" data-kind="resourcepack">Texturas</button>
+              <button type="button" data-kind="shader">Shaders</button>
+            </div>
+            <form id="prep-personal-search" class="row">
+              <input id="prep-personal-query" type="text" autocomplete="off" spellcheck="false" placeholder="Buscar en Modrinth" />
+              <button class="mc-btn mc-stone" type="submit">Buscar</button>
+            </form>
+            <div id="prep-personal-results" class="list"></div>
+            <p class="muted small">Se instalan cuando tocás "Preparar". Los shaders necesitan Iris: se agrega solo.</p>
+          </div>
+        </div>
+        <div id="prep-group-panel" class="panel admin-only" hidden>
+          <strong>Para todo el grupo (solo admins)</strong>
+          <p class="muted small">Le recomienda estos extras a todos: a cada uno le llega un aviso y le aparecen marcados al preparar su Minecraft. Cada uno decide si los instala.</p>
+          <label class="check-row"><input id="prep-group-sodium" type="checkbox" /> Sodium para todos</label>
+          <label class="check-row"><input id="prep-group-iris" type="checkbox" /> Iris para todos</label>
+          <select id="prep-group-shader" aria-label="Shader para todos">
+            <option value="">Sin shader</option>
+          </select>
+          <div class="row">
+            <button id="prep-group-save" type="button" class="btn">Recomendar al grupo</button>
+          </div>
         </div>
         <label class="field">
           <span class="field-label">¿Con qué abrís el Minecraft?</span>
