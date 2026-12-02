@@ -186,6 +186,27 @@ function inCloud(folder) {
   return /google ?drive|dropbox|onedrive|icloud|mi unidad|my drive|mega|nextcloud/i.test(folder);
 }
 
+// Ajustes de dos versiones que se separaron (una compu guardó con una copia
+// vieja). Gana el mundo de una, pero los ajustes se juntan: de cada ajuste
+// vale el que alguien cambió desde la última vez que se sincronizaron (base).
+// Si los cambiaron los dos, el de la versión que ganó. Sin esto, la compu con
+// la copia vieja volvía a cerrar el Nether que otro había abierto.
+const sameValue = (a, b) => JSON.stringify(a === undefined ? null : a) === JSON.stringify(b === undefined ? null : b);
+
+// Estos van con los archivos del server (versión, mods, cambios al mundo):
+// siempre los de la versión que ganó.
+const FOLLOW_FILES = new Set(['addons', 'loaderVersion', 'launch', 'mcVersion', 'releaseTime', 'javaMajor', 'healthApplied', 'pendingWorld', 'modProfiles', 'activeModProfile', 'achievementsGranted']);
+
+function mergeSettings(base, winner, loser) {
+  if (!base || !loser) return { ...winner };
+  const out = { ...winner };
+  for (const key of SHARED_KEYS) {
+    if (FOLLOW_FILES.has(key) || !(key in loser)) continue;
+    if (sameValue(winner[key], base[key]) && !sameValue(loser[key], base[key])) out[key] = loser[key];
+  }
+  return out;
+}
+
 // ¿Esta compu tiene justo la versión que dice la carpeta?
 function sameVersion(state, mine) {
   return state.version === mine.version && (!state.rev || !mine.rev || state.rev === mine.rev);
@@ -368,6 +389,15 @@ class Shared {
     return Object.fromEntries(SHARED_KEYS.map((k) => [k, meta[k] === undefined ? null : meta[k]]));
   }
 
+  // Cómo estaban los ajustes la última vez que esta compu sincronizó. Las
+  // compus que se actualizaron desde antes de guardarlo lo leen de su versión.
+  async baseSettings(meta, folder) {
+    if (meta.shared.settings) return meta.shared.settings;
+    if (!meta.shared.version) return null;
+    const manifest = await this.sync.manifest(folder, manifestName(meta.shared.version), meta.shared.rev).catch(() => null);
+    return (manifest && manifest.settings) || null;
+  }
+
   // Sube la versión local a la carpeta compartida. Si mientras tanto otra compu
   // guardó una versión que le gana a esta (ver beats), no la pisa: guarda la
   // propia aparte, como conflicto.
@@ -390,6 +420,16 @@ class Shared {
         throw new Error(
           `${state.savedBy || 'Otra persona'} guardó el server con más tiempo de juego que el tuyo. Para no pisar su mundo, el tuyo quedó guardado aparte: lo podés recuperar desde Historial de versiones.`,
         );
+      }
+      // Sube su mundo, pero sin deshacer los ajustes que cambiaron los demás.
+      const theirs = state.version ? await this.sync.manifest(folder, state.manifest || manifestName(state.version), state.rev).catch(() => null) : null;
+      if (theirs && theirs.settings) {
+        const merged = mergeSettings(await this.baseSettings(meta, folder), info.settings, theirs.settings);
+        const changed = Object.fromEntries(Object.entries(merged).filter(([k, v]) => !sameValue(v, info.settings[k])));
+        if (Object.keys(changed).length) {
+          info.settings = merged;
+          meta = await this.store.setFlags(meta.id, changed);
+        }
       }
     }
 
@@ -419,7 +459,7 @@ class Shared {
     await this.setInfo(meta, { format: FORMAT, mcVersion: meta.mcVersion, releaseTime: meta.releaseTime, javaMajor: meta.javaMajor });
     await this.sync.prune(folder).catch(() => {});
     this.hurry(meta);
-    return this.store.setFlags(meta.id, { shared: { ...meta.shared, version, rev, lineage, ticks } });
+    return this.store.setFlags(meta.id, { shared: { ...meta.shared, version, rev, lineage, ticks, settings: info.settings } });
   }
 
   // Trae la última versión de la carpeta compartida, si le gana a la local.
@@ -479,9 +519,13 @@ class Shared {
     if (meta.shared && meta.shared.p2p && this.p2p) this.p2p.scan(meta.shared.sharedId, sub).catch(() => {});
   }
 
+  // Trae los ajustes de la versión que ganó. Lo que esta compu cambió y todavía
+  // no subió (y la otra no tocó) se queda, y se sube la próxima vez.
   async applySettings(meta, settings, version, rev, lineage = [], ticks = null) {
-    const merged = Object.fromEntries(Object.entries(settings || {}).filter(([k]) => SHARED_KEYS.includes(k)));
-    return this.store.setFlags(meta.id, { ...merged, shared: { ...meta.shared, version, rev: rev || null, lineage, ticks: ticks == null ? null : ticks } });
+    const theirs = Object.fromEntries(Object.entries(settings || {}).filter(([k]) => SHARED_KEYS.includes(k)));
+    const base = await this.baseSettings(meta, meta.shared.folder).catch(() => null);
+    const merged = mergeSettings(base, theirs, this.sharedSettings(meta));
+    return this.store.setFlags(meta.id, { ...merged, shared: { ...meta.shared, version, rev: rev || null, lineage, ticks: ticks == null ? null : ticks, settings: theirs } });
   }
 
   // Formato 1: un .zip con todo el server.
@@ -846,4 +890,4 @@ class Shared {
   }
 }
 
-module.exports = { Shared, inviteCode, cloudRoots, INFO_FILE, excluded, beats };
+module.exports = { Shared, inviteCode, cloudRoots, INFO_FILE, excluded, beats, mergeSettings };
