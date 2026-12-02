@@ -964,15 +964,46 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     assert.strictEqual(st.address, 'algo.joinmc.link');
   });
 
-  await test('Actualizar en Windows: espera a que se cierre todo y cambia la carpeta entera', async () => {
-    const { windowsInstallScript } = core('updater');
-    const ps = windowsInstallScript({ pid: 42, target: "C:\\Users\\José O'Neil\\Bloque", extracted: 'C:\\tmp\\nueva', log: 'C:\\tmp\\log' });
-    assert.ok(ps.includes("$target = 'C:\\Users\\José O''Neil\\Bloque'"), 'las comillas van dobladas');
-    assert.ok(ps.includes('Wait-Process -Id 42'));
-    assert.ok(/Stop-Process/.test(ps), 'cierra lo que quede de Bloque');
-    assert.ok(!/Copy-Item -Path/.test(ps), 'ya no copia encima de la app abierta');
-    assert.ok(/Rename-Item -LiteralPath \$old -NewName \$leaf/.test(ps), 'si falla, vuelve la vieja');
-    assert.ok(ps.includes('-WorkingDirectory $target'));
+  await test('Actualizar en Windows: la nueva se copia en lugar de la vieja (app.asar como archivo)', async () => {
+    const { installOver } = core('updater');
+    const root = path.join(tmp, 'upd-ok', "José O'Neil");
+    const target = path.join(root, 'Bloque');
+    const source = path.join(tmp, 'upd-ok', 'nueva');
+    fs.mkdirSync(path.join(target, 'resources'), { recursive: true });
+    fs.writeFileSync(path.join(target, 'Bloque.exe'), 'vieja');
+    fs.writeFileSync(path.join(target, 'resources', 'app.asar'), 'vieja');
+    fs.writeFileSync(path.join(target, 'resources', 'sobra.txt'), 'de la vieja');
+    fs.mkdirSync(path.join(root, 'Bloque.viejo-1'));
+    fs.mkdirSync(path.join(source, 'resources', 'bin'), { recursive: true });
+    fs.writeFileSync(path.join(source, 'Bloque.exe'), 'nueva');
+    fs.writeFileSync(path.join(source, 'resources', 'app.asar'), 'nueva');
+    fs.writeFileSync(path.join(source, 'resources', 'bin', 'x'), '1');
+    const log = path.join(tmp, 'upd-ok', 'instalar.log');
+    assert.strictEqual(await installOver({ pid: 0, target, source, log }), true);
+    assert.strictEqual(fs.readFileSync(path.join(target, 'Bloque.exe'), 'utf8'), 'nueva');
+    assert.strictEqual(fs.readFileSync(path.join(target, 'resources', 'app.asar'), 'utf8'), 'nueva');
+    assert.ok(fs.existsSync(path.join(target, 'resources', 'bin', 'x')));
+    assert.ok(!fs.existsSync(path.join(target, 'resources', 'sobra.txt')), 'no quedan archivos de la vieja');
+    assert.deepStrictEqual(fs.readdirSync(root), ['Bloque'], 'se borran la vieja y los restos');
+    assert.ok(fs.readFileSync(log, 'utf8').includes('Actualizada'));
+  });
+
+  await test('Actualizar en Windows: espera a que se cierre la vieja y, si no se puede copiar, la deja como estaba', async () => {
+    const { installOver } = core('updater');
+    const root = path.join(tmp, 'upd-falla');
+    const target = path.join(root, 'Bloque');
+    fs.mkdirSync(target, { recursive: true });
+    fs.writeFileSync(path.join(target, 'Bloque.exe'), 'vieja');
+    const log = path.join(root, 'instalar.log');
+    // Un proceso que tarda en cerrarse: tiene que esperarlo.
+    const { spawn } = require('child_process');
+    const child = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 1200)']);
+    const t0 = Date.now();
+    const ok = await installOver({ pid: child.pid, target, source: path.join(root, 'no-existe'), log, retries: 2, retryMs: 10 });
+    assert.ok(Date.now() - t0 >= 1000, 'esperó a que se cierre');
+    assert.strictEqual(ok, false);
+    assert.strictEqual(fs.readFileSync(path.join(target, 'Bloque.exe'), 'utf8'), 'vieja');
+    assert.ok(fs.readFileSync(log, 'utf8').includes('vuelve la versión anterior'));
   });
 
   await test('Compartido: dos cambios seguidos no se pisan ni sueltan el server prendido', async () => {

@@ -31,7 +31,6 @@ const DIR_BETA = 'bloque-app-beta';
 
 // Textos adentro de los scripts que instalan, tal cual (con espacios, $ o comillas).
 const shText = (text) => `'${String(text).replace(/'/g, "'\\''")}'`;
-const psText = (text) => `'${String(text).replace(/'/g, "''")}'`;
 
 const isBeta = (version) => /-/.test(String(version));
 const dirFor = (version) => (isBeta(version) ? DIR_BETA : DIR);
@@ -109,56 +108,104 @@ function installedAppPath() {
   return path.dirname(process.execPath);
 }
 
-// Script de PowerShell que instala en Windows la versión ya descomprimida.
-function windowsInstallScript({ pid, target, extracted, log }) {
-  return [
-    `$log = ${psText(log)}`,
-    "function Log([string]$m) { try { Add-Content -LiteralPath $log -Value ((Get-Date -Format 'HH:mm:ss') + ' ' + $m) } catch {} }",
-    `$target = ${psText(target)}`,
-    `$new = ${psText(extracted)}`,
-    '$parent = Split-Path -Parent $target',
-    '$leaf = Split-Path -Leaf $target',
-    "$oldName = $leaf + '.viejo-' + (Get-Date -Format 'yyyyMMddHHmmss')",
-    '$old = Join-Path $parent $oldName',
-    // Todo lo que corre desde la carpeta de Bloque: la ventana, la GPU, las pantallas.
-    "function Running { @(Get-Process -ErrorAction SilentlyContinue | Where-Object { try { $_.Path -and $_.Path.StartsWith($target + '\\', [System.StringComparison]::OrdinalIgnoreCase) } catch { $false } }) }",
-    "Log 'Esperando que se cierre Bloque'",
-    `Wait-Process -Id ${pid} -Timeout 180 -ErrorAction SilentlyContinue`,
-    'for ($i = 0; $i -lt 60 -and (Running).Count -gt 0; $i++) { Start-Sleep -Milliseconds 500 }',
-    "Running | ForEach-Object { Log ('Cerrando ' + $_.Path); Stop-Process -Id $_.Id -Force -ErrorAction SilentlyContinue }",
-    'Start-Sleep -Seconds 1',
-    // Restos de actualizaciones anteriores.
-    "Get-ChildItem -LiteralPath $parent -Directory -Filter ($leaf + '.viejo-*') -ErrorAction SilentlyContinue | ForEach-Object { Remove-Item -LiteralPath $_.FullName -Recurse -Force -ErrorAction SilentlyContinue }",
-    // Aparta la carpeta vieja entera (si algo la tiene abierta, reintenta).
-    '$moved = $false',
-    'for ($i = 0; $i -lt 40 -and -not $moved; $i++) {',
-    "  try { Rename-Item -LiteralPath $target -NewName $oldName -ErrorAction Stop; $moved = $true }",
-    "  catch { Log ('No se pudo apartar la version vieja: ' + $_.Exception.Message); Start-Sleep -Milliseconds 500 }",
-    '}',
-    '$done = $false',
-    'if ($moved) {',
-    '  for ($i = 0; $i -lt 20 -and -not $done; $i++) {',
-    '    try { Move-Item -LiteralPath $new -Destination $target -ErrorAction Stop; $done = $true }',
-    '    catch {',
-    "      Log ('No se pudo mover la nueva: ' + $_.Exception.Message)",
-    // Si están en discos distintos no se puede mover: se copia.
-    '      try {',
-    '        if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction Stop }',
-    '        Copy-Item -LiteralPath $new -Destination $target -Recurse -Force -ErrorAction Stop',
-    '        $done = $true',
-    "      } catch { Log ('Tampoco se pudo copiar: ' + $_.Exception.Message); Start-Sleep -Milliseconds 500 }",
-    '    }',
-    '  }',
-    "  if ($done) { Remove-Item -LiteralPath $old -Recurse -Force -ErrorAction SilentlyContinue; Log 'Actualizada' }",
-    '  else {',
-    '    if (Test-Path -LiteralPath $target) { Remove-Item -LiteralPath $target -Recurse -Force -ErrorAction SilentlyContinue }',
-    '    Rename-Item -LiteralPath $old -NewName $leaf -ErrorAction SilentlyContinue',
-    "    Log 'No se pudo instalar: vuelve la version anterior'",
-    '  }',
-    '}',
-    "Start-Process -FilePath (Join-Path $target 'Bloque.exe') -WorkingDirectory $target",
-    '',
-  ].join('\r\n');
+// En Windows la versión nueva se instala sola: Bloque.exe abierto desde la
+// carpeta descomprimida con esta variable espera a que se cierre la vieja,
+// la aparta, se copia en su lugar y la abre. Así no depende de PowerShell
+// (que los antivirus a veces frenan sin avisar) y un arreglo de la
+// instalación llega con la misma versión que lo trae.
+const INSTALL_ENV = 'BLOQUE_INSTALAR';
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+
+function alive(pid) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (err) {
+    return err.code === 'EPERM';
+  }
+}
+
+// Copia una carpeta tal cual (sin el truco de Electron que abre app.asar).
+async function copyDir(from, to) {
+  await rawFs.promises.mkdir(to, { recursive: true });
+  for (const entry of await rawFs.promises.readdir(from, { withFileTypes: true })) {
+    const a = path.join(from, entry.name);
+    const b = path.join(to, entry.name);
+    if (entry.isDirectory()) await copyDir(a, b);
+    else await rawFs.promises.copyFile(a, b);
+  }
+}
+
+// Pone `source` en lugar de `target` cuando se cierra el proceso `pid`.
+// Si algo falla, deja la versión vieja como estaba. Devuelve si se instaló.
+async function installOver({ pid, target, source, log, waitMs = 180000, retries = 90, retryMs = 1000 }) {
+  const say = (m) => {
+    try {
+      rawFs.appendFileSync(log, `${new Date().toISOString()} ${m}\n`);
+    } catch {
+      // Sin registro igual se instala.
+    }
+  };
+  say(`Instalando ${source} en ${target}`);
+  const until = Date.now() + waitMs;
+  while (pid && alive(pid) && Date.now() < until) await sleep(500);
+  if (pid && alive(pid)) say('La versión vieja no se cerró a tiempo; se intenta igual');
+
+  const parent = path.dirname(target);
+  const leaf = path.basename(target);
+  // Restos de actualizaciones anteriores.
+  for (const name of await rawFs.promises.readdir(parent).catch(() => [])) {
+    if (name.startsWith(`${leaf}.viejo-`)) await rawFs.promises.rm(path.join(parent, name), { recursive: true, force: true }).catch(() => {});
+  }
+  // Aparta la carpeta vieja entera. Las otras partes de Bloque (GPU, pantallas)
+  // tardan un poco en soltarla, y a veces el antivirus: se reintenta.
+  const old = path.join(parent, `${leaf}.viejo-${Date.now()}`);
+  let moved = false;
+  for (let i = 0; i < retries && !moved; i++) {
+    try {
+      await rawFs.promises.rename(target, old);
+      moved = true;
+    } catch (err) {
+      if (i === 0 || i === retries - 1) say(`No se pudo apartar la versión vieja: ${err.message}`);
+      await sleep(retryMs);
+    }
+  }
+  if (!moved) {
+    say('No se pudo instalar: sigue la versión anterior');
+    return false;
+  }
+  try {
+    await copyDir(source, target);
+  } catch (err) {
+    say(`No se pudo copiar la nueva: ${err.message}`);
+    await rawFs.promises.rm(target, { recursive: true, force: true }).catch(() => {});
+    await rawFs.promises.rename(old, target).catch((e) => say(`No se pudo volver a la anterior: ${e.message}`));
+    say('No se pudo instalar: vuelve la versión anterior');
+    return false;
+  }
+  await rawFs.promises.rm(old, { recursive: true, force: true }).catch(() => {});
+  say('Actualizada');
+  return true;
+}
+
+// Lo que hace Bloque.exe cuando se abre para instalarse (ver INSTALL_ENV).
+async function runSelfInstall(raw) {
+  const { pid, target, log } = JSON.parse(raw);
+  const source = path.dirname(process.execPath);
+  try {
+    await installOver({ pid, target, source, log });
+  } catch (err) {
+    try {
+      rawFs.appendFileSync(log, `${new Date().toISOString()} Error: ${err.message}\n`);
+    } catch {
+      // Nada.
+    }
+  }
+  // Abre la que haya quedado (la nueva o, si falló, la vieja), sin la variable.
+  const env = { ...process.env };
+  delete env[INSTALL_ENV];
+  spawn(path.join(target, 'Bloque.exe'), [], { cwd: target, env, detached: true, stdio: 'ignore' }).unref();
 }
 
 class Updater {
@@ -263,25 +310,10 @@ class Updater {
     } else if (process.platform === 'win32') {
       await execFileAsync('tar', ['-x', '-f', zip, '-C', extracted], { windowsHide: true });
       if (!fs.existsSync(path.join(extracted, 'Bloque.exe'))) throw new Error('La actualización no trae la app adentro.');
-      const script = path.join(work, 'instalar.ps1');
-      // Antes se copiaba encima de la app vieja apenas se cerraba la ventana
-      // principal, pero las otras partes de Bloque (GPU, pantallas) siguen un
-      // rato con archivos abiertos: la copia fallaba a medias y quedaba la
-      // versión vieja o una app rota que no abría. Ahora se espera a que se
-      // cierre todo, se cambia la carpeta entera y, si algo falla, vuelve la vieja.
-      await fs.promises.writeFile(
-        script,
-        // Con la marca de UTF-8 al principio: si no, PowerShell lee mal los acentos de
-        // la carpeta del usuario (C:\\Users\\José) y no instala nada.
-        `\ufeff${windowsInstallScript({ pid: process.pid, target, extracted, log: path.join(work, 'instalar.log') })}`,
-      );
-      spawn('powershell', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', script], {
-        // Fuera de la carpeta de la app: si no, Windows no deja moverla.
-        cwd: work,
-        detached: true,
-        stdio: 'ignore',
-        windowsHide: true,
-      }).unref();
+      // La nueva se instala sola cuando se cierra esta (ver installOver).
+      const env = { ...process.env, [INSTALL_ENV]: JSON.stringify({ pid: process.pid, target, log: path.join(work, 'instalar.log') }) };
+      delete env.ELECTRON_RUN_AS_NODE;
+      spawn(path.join(extracted, 'Bloque.exe'), [], { cwd: work, env, detached: true, stdio: 'ignore' }).unref();
     } else {
       throw new Error('Las actualizaciones automáticas funcionan en Mac y Windows.');
     }
@@ -289,4 +321,4 @@ class Updater {
   }
 }
 
-module.exports = { Updater, publishBuild, windowsInstallScript, platformKey, compareVersions, DIR, DIR_BETA, isBeta };
+module.exports = { Updater, publishBuild, installOver, runSelfInstall, INSTALL_ENV, platformKey, compareVersions, DIR, DIR_BETA, isBeta };

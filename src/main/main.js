@@ -15,7 +15,7 @@ const { Settings } = require('./core/settings');
 const { Activity } = require('./core/activity');
 const { Monitor } = require('./core/monitor');
 const { Worlds } = require('./core/world');
-const { Updater } = require('./core/updater');
+const { Updater, runSelfInstall, INSTALL_ENV } = require('./core/updater');
 const { GithubAccess } = require('./core/github');
 const { Invites } = require('./core/invites');
 const { playerStats } = require('./core/stats');
@@ -43,8 +43,17 @@ if (process.env.BLOQUE_DATA_DIR) app.setPath('userData', process.env.BLOQUE_DATA
 
 // Un solo Bloque abierto por compu. Si quedó en la bandeja y lo abren de nuevo,
 // se muestra el que ya estaba: dos a la vez se pelean por el puerto y el túnel.
-const onlyOne = app.requestSingleInstanceLock();
-if (!onlyOne) app.exit(0);
+// Salvo que esta sea la versión nueva abierta solo para instalarse (Windows):
+// entonces no abre ventanas, se instala encima de la vieja y la abre.
+const selfInstall = process.platform === 'win32' && process.env[INSTALL_ENV];
+if (selfInstall) {
+  app.whenReady()
+    .then(() => runSelfInstall(selfInstall))
+    .catch(() => {})
+    .then(() => app.exit(0));
+}
+const onlyOne = !selfInstall && app.requestSingleInstanceLock();
+if (!onlyOne && !selfInstall) app.exit(0);
 app.on('second-instance', () => {
   if (store) showWindow();
 });
