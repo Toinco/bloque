@@ -233,15 +233,50 @@ class P2P extends EventEmitter {
   async killOrphan() {
     const file = path.join(this.root, 'programa.pid');
     const pid = Number(await fs.promises.readFile(file, 'utf8').catch(() => 0));
-    if (!pid || (this.proc && this.proc.pid === pid)) return;
+    if (pid && this.proc && this.proc.pid === pid) return;
     await fs.promises.rm(file, { force: true });
-    if (!(await processIs(pid, /syncthing/i))) return;
-    try {
-      process.kill(pid);
-    } catch {
-      return;
+    if (pid && (await processIs(pid, /syncthing/i))) {
+      try {
+        process.kill(pid);
+      } catch {
+        // Ya se cerró.
+      }
+      for (let i = 0; i < 20 && (await processIs(pid, /syncthing/i)); i++) await sleep(250);
     }
-    for (let i = 0; i < 20 && (await processIs(pid, /syncthing/i)); i++) await sleep(250);
+    // Syncthing arranca dos procesos (uno vigila al otro). En Windows, cerrar al
+    // primero no cierra al segundo, que sigue con la base de datos tomada y hace
+    // que el nuevo no arranque (código 1). Se cierran todos los de esta carpeta.
+    await this.killStrays();
+  }
+
+  // Cierra cualquier syncthing que use la configuración de Bloque.
+  async killStrays() {
+    const home = path.join(this.root, 'config');
+    try {
+      if (process.platform === 'win32') {
+        const quoted = home.replace(/'/g, "''");
+        const script = `Get-CimInstance Win32_Process -Filter "Name='syncthing.exe'" | Where-Object { $_.CommandLine -and $_.CommandLine.Contains('${quoted}') } | ForEach-Object { Stop-Process -Id $_.ProcessId -Force -ErrorAction SilentlyContinue }`;
+        await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { windowsHide: true, timeout: 20000 });
+      } else {
+        const { stdout } = await execFileAsync('ps', ['-axo', 'pid=,command=']);
+        const pids = stdout
+          .split('\n')
+          .map((line) => /^\s*(\d+)\s+(.*)$/.exec(line))
+          .filter((m) => m && /syncthing/i.test(m[2]) && m[2].includes(`--home=${home}`))
+          .map((m) => Number(m[1]))
+          .filter((p) => p !== process.pid && !(this.proc && this.proc.pid === p));
+        for (const p of pids) {
+          try {
+            process.kill(p, 'SIGKILL');
+          } catch {
+            // Ya se cerró.
+          }
+        }
+      }
+    } catch (err) {
+      applog.log('directo', `No pude cerrar un syncthing viejo: ${err.message}`);
+    }
+    await sleep(300);
   }
 
   async stop() {
@@ -251,8 +286,20 @@ class P2P extends EventEmitter {
     const { proc } = this;
     if (!proc) return;
     const closed = new Promise((resolve) => proc.once('close', resolve));
-    await this.api('POST', '/rest/system/shutdown').catch(() => proc.kill());
-    await Promise.race([closed, sleep(5000).then(() => proc.kill('SIGKILL'))]);
+    let forced = false;
+    await this.api('POST', '/rest/system/shutdown').catch(() => {
+      forced = true;
+      proc.kill();
+    });
+    await Promise.race([
+      closed,
+      sleep(5000).then(() => {
+        forced = true;
+        proc.kill('SIGKILL');
+      }),
+    ]);
+    // Cerrado a la fuerza: en Windows queda vivo el segundo proceso.
+    if (forced) await this.killStrays();
     await fs.promises.rm(path.join(this.root, 'programa.pid'), { force: true }).catch(() => {});
   }
 
