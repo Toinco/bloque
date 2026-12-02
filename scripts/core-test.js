@@ -964,6 +964,17 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     assert.strictEqual(st.address, 'algo.joinmc.link');
   });
 
+  await test('Actualizar en Windows: espera a que se cierre todo y cambia la carpeta entera', async () => {
+    const { windowsInstallScript } = core('updater');
+    const ps = windowsInstallScript({ pid: 42, target: "C:\\Users\\José O'Neil\\Bloque", extracted: 'C:\\tmp\\nueva', log: 'C:\\tmp\\log' });
+    assert.ok(ps.includes("$target = 'C:\\Users\\José O''Neil\\Bloque'"), 'las comillas van dobladas');
+    assert.ok(ps.includes('Wait-Process -Id 42'));
+    assert.ok(/Stop-Process/.test(ps), 'cierra lo que quede de Bloque');
+    assert.ok(!/Copy-Item -Path/.test(ps), 'ya no copia encima de la app abierta');
+    assert.ok(/Rename-Item -LiteralPath \$old -NewName \$leaf/.test(ps), 'si falla, vuelve la vieja');
+    assert.ok(ps.includes('-WorkingDirectory $target'));
+  });
+
   await test('Compartido: dos cambios seguidos no se pisan ni sueltan el server prendido', async () => {
     const { Shared } = core('shared');
     const store = await bugStore('bug-turnos');
