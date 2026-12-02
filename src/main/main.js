@@ -212,12 +212,15 @@ function maybeCheck() {
 }
 
 // Cómo entran los amigos a este server desde esta compu (Ajustes → Conexión).
-function connectionOf(meta) {
-  return { mode: 'tailscale', own: '', duckdns: null, ...(meta.connection || {}) };
+// Si el grupo tiene túnel compartido, manda ese: así la dirección es la misma
+// la prenda quien la prenda (Tailscale o "directo" dan una por compu).
+function connectionOf(meta, sharedSecret) {
+  const conn = { mode: 'tailscale', own: '', duckdns: null, ...(meta.connection || {}) };
+  return sharedSecret ? { ...conn, mode: 'playit', group: true } : conn;
 }
 
 async function startTunnel(meta, sharedSecret) {
-  const conn = connectionOf(meta);
+  const conn = connectionOf(meta, sharedSecret);
   if (conn.mode === 'playit' && !sharedSecret && !tunnel.state().linked) return;
   const progress = (received, total) => send('install:progress', { step: 'tunnel', received, total });
   const dir = store.dir(meta.id);
@@ -238,7 +241,7 @@ async function startTunnel(meta, sharedSecret) {
 async function prepareVoice(meta, sharedSecret) {
   const dir = store.dir(meta.id);
   if (!(await voice.installed(dir, meta).catch(() => false))) return;
-  if (connectionOf(meta).mode !== 'playit') {
+  if (connectionOf(meta, sharedSecret).mode !== 'playit') {
     await voice.setHost(dir, meta, null);
     return;
   }
@@ -1217,6 +1220,21 @@ function registerIpc() {
     pollShared().catch(() => {});
     return meta;
   });
+  // Pasa el túnel de playit de esta compu al grupo: desde ahí todos usan la
+  // misma dirección, sin importar quién lo prenda.
+  handle('shared:shareTunnel', async (id) => {
+    const meta = await store.get(id);
+    if (!meta.shared) throw new Error('Este server no es compartido.');
+    const secret = await tunnel.secret();
+    if (!secret) throw new Error('Primero conectá tu cuenta de playit: elegí "Túnel de playit", guardá y prendé el server una vez.');
+    await shared.setTunnel(meta, secret);
+    if (isRunning(id)) {
+      await tunnel.stop();
+      startTunnel(meta, secret);
+    }
+    pollShared().catch(() => {});
+    return shared.status(meta);
+  });
   handle('shared:join', async () => {
     const folder = await pickFolder('Elegí la carpeta del server que te compartieron');
     if (!folder) return null;
@@ -1840,7 +1858,8 @@ app.whenReady().then(async () => {
     const { serverId } = runner.state();
     if (state.status === 'online' && state.address && serverId && runner.proc) {
       const meta = await store.get(serverId).catch(() => null);
-      if (meta && meta.shared) {
+      // Solo la del túnel del grupo: la de Tailscale o la propia es de esta compu.
+      if (meta && meta.shared && state.mode === 'playit' && (await shared.tunnelSecret(meta))) {
         shared.setAddress(meta, state.address, state.bedrockAddress ? `${state.bedrockAddress}:${state.bedrockPort}` : undefined).catch(() => {});
       }
     }

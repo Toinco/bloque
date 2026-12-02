@@ -575,6 +575,10 @@ class Shared {
       readJson(path.join(folder, TUNNEL_FILE)),
       this.me(),
     ]);
+    const hasTunnel = Boolean(tunnel && tunnel.secret);
+    // Hasta la 0.5.4 se podía guardar acá la IP de Tailscale de quien lo había
+    // prendido (100.64.0.0/10): con túnel del grupo, esa no es la dirección.
+    const stale = hasTunnel && info && /^100\.(6[4-9]|[7-9]\d|1[01]\d|12[0-7])\./.test(info.address || '');
     return {
       available: true,
       p2p: Boolean(meta.shared.p2p),
@@ -586,8 +590,8 @@ class Shared {
       savedAt: state ? state.savedAt : null,
       savedBy: state ? state.savedBy : null,
       upToDate: Boolean(state && sameVersion(state, meta.shared)),
-      hasTunnel: Boolean(tunnel && tunnel.secret),
-      address: info ? info.address : null,
+      hasTunnel,
+      address: info && !stale ? info.address : null,
       bedrockAddress: info ? info.bedrockAddress || null : null,
       code: info ? inviteCode(info.sharedId) : null,
       format: state ? state.format || 1 : null,
@@ -636,6 +640,12 @@ class Shared {
     const folder = await this.findByCode(String(meta.shared.sharedId).replace(/-/g, '').slice(0, 10));
     if (!folder) throw new Error('No encontré la carpeta compartida en esta compu. Revisá que Google Drive (o la app que la sincroniza) esté abierta.');
     return this.store.setFlags(id, { shared: { ...meta.shared, folder } });
+  }
+
+  async setTunnel(meta, secret) {
+    await writeJson(path.join(meta.shared.folder, TUNNEL_FILE), { secret });
+    // La dirección vieja (de Tailscale o de otro túnel) ya no sirve.
+    await this.setInfo(meta, { address: null, bedrockAddress: null });
   }
 
   async setAddress(meta, address, bedrockAddress) {

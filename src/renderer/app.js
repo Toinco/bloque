@@ -214,7 +214,7 @@ function renderStats(server, { running, elsewhere }) {
 
   const t = state.tunnel;
   const sharedTunnel = Boolean(shared && shared.hasTunnel);
-  const connMode = running ? t.mode || 'playit' : connectionOf(server).mode;
+  const connMode = running ? t.mode || 'playit' : sharedTunnel ? 'playit' : connectionOf(server).mode;
   const connName = connMode === 'playit' && sharedTunnel ? 'Túnel compartido' : CONNECTIONS[connMode].short;
   if (connMode === 'playit' && !t.linked && !sharedTunnel) setStat('stat-tunnel', 'Sin conectar', 'Conectalo abajo', 'bad');
   else if (running && t.status === 'online') setStat('stat-tunnel', 'Activo', connName, 'good');

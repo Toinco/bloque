@@ -166,6 +166,7 @@ const CALLS = [
   'shared:restoreVersion',
   'shared:share',
   'shared:shareDirect',
+  'shared:shareTunnel',
   'shared:status',
   'shared:statuses',
   'shared:versions',

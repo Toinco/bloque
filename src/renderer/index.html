@@ -1399,7 +1399,12 @@
     <div id="modal-connection" class="modal" hidden>
       <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="conn-title">
         <h2 id="conn-title" class="pixel-title">Cómo entran tus amigos</h2>
+        <p id="conn-group" class="panel muted" hidden>Este server usa el <strong>túnel del grupo</strong>: lo prenda quien lo prenda, se entra siempre por la misma dirección.</p>
         <div id="conn-modes" class="panel"></div>
+        <div id="conn-share-tunnel-row" class="panel" hidden>
+          <p class="muted small">Ahora cada compu que lo prende da su propia dirección. Con un túnel de playit para el grupo, es siempre la misma.</p>
+          <button id="conn-share-tunnel" class="btn">Usar mi túnel para todos</button>
+        </div>
         <div id="conn-probe-row" class="row">
           <button id="conn-probe" class="btn">Probar si mi internet deja</button>
           <span id="conn-probe-text" class="muted small"></span>

@@ -12,8 +12,15 @@ function connectionOf(server) {
   return { mode: 'tailscale', own: '', duckdns: null, ...((server && server.connection) || {}) };
 }
 
+// El grupo tiene túnel de playit compartido: esa dirección vale para todos.
+function groupTunnel(server) {
+  const shared = sharedStatus(server);
+  return Boolean(shared && shared.hasTunnel);
+}
+
 // Qué se muestra cuando el server está apagado.
 function idleAddress(server) {
+  if (groupTunnel(server)) return undefined;
   const conn = connectionOf(server);
   if (conn.mode === 'propia') return conn.own || null;
   if (conn.mode === 'playit') return undefined;
@@ -45,11 +52,16 @@ function renderConnectionModes() {
 
 function syncConnection() {
   const server = selected();
-  $('conn-own-field').hidden = connectionMode !== 'propia';
-  $('conn-probe-row').hidden = connectionMode !== 'directo';
-  $('conn-tailscale-row').hidden = connectionMode !== 'tailscale' || Boolean(extra.tailscale && extra.tailscale.installed);
-  $('conn-new').hidden = connectionMode !== 'playit' || !state.tunnel.address || !isAdmin();
-  $('conn-name').hidden = connectionMode === 'propia' || connectionMode === 'tailscale';
+  const group = groupTunnel(server);
+  $('conn-group').hidden = !group;
+  $('conn-modes').hidden = group;
+  // Server compartido sin túnel del grupo: cada uno da su propia dirección.
+  $('conn-share-tunnel-row').hidden = group || !(server && server.shared) || !isAdmin();
+  $('conn-own-field').hidden = group || connectionMode !== 'propia';
+  $('conn-probe-row').hidden = group || connectionMode !== 'directo';
+  $('conn-tailscale-row').hidden = group || connectionMode !== 'tailscale' || Boolean(extra.tailscale && extra.tailscale.installed);
+  $('conn-new').hidden = !(group || connectionMode === 'playit') || !state.tunnel.address || !isAdmin();
+  $('conn-name').hidden = group || connectionMode === 'propia' || connectionMode === 'tailscale';
   // El puerto es del server (de todos): solo lo cambia un admin.
   $('conn-port').disabled = isActive(server) || !isAdmin();
 }
@@ -90,6 +102,18 @@ async function newPlayitAddress() {
   if (!ok) return;
   const result = await withBusy('Pidiendo otra dirección…', () => api.call('connection:newAddress', server.id));
   if (result) toast(result.address ? `Dirección nueva: ${result.address}` : 'Listo: la dirección nueva aparece cuando prendas el server.');
+}
+
+async function shareTunnel() {
+  const server = selected();
+  const ok = await confirmDialog({ title: 'Una dirección para todos', text: 'Tu túnel de playit pasa a ser el del grupo: lo prenda quien lo prenda, se entra siempre por la misma dirección. Los del grupo pueden usar tu túnel (no tu cuenta de Minecraft).', okLabel: 'Usar mi túnel para todos' });
+  if (!ok) return;
+  const status = await run(() => api.call('shared:shareTunnel', server.id));
+  if (!status) return;
+  state.shared[server.id] = status;
+  closeModal('modal-connection');
+  render();
+  toast('Listo: ahora el server tiene una sola dirección para todos.');
 }
 
 async function probeDirect() {
@@ -180,6 +204,7 @@ function bindConnection() {
   $('conn-save').addEventListener('click', saveConnection);
   $('conn-new').addEventListener('click', newPlayitAddress);
   $('conn-probe').addEventListener('click', probeDirect);
+  $('conn-share-tunnel').addEventListener('click', shareTunnel);
   $('conn-tailscale').addEventListener('click', () => run(() => api.call('tailscale:download')));
   $('conn-duck').addEventListener('click', () => run(() => api.call('open:external', 'duckdns')));
   $('photos-add').addEventListener('click', () => addPhotos());
