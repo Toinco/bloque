@@ -2,7 +2,7 @@
 // puerto), fotos que aparecen al instante y sus botones.
 
 const CONNECTIONS = {
-  tailscale: { label: 'Tailscale (recomendado)', short: 'Tailscale', text: 'Red privada gratis: directo entre compus, aunque tu internet tenga CGNAT. Cada amigo instala Tailscale y entra a tu red.' },
+  tailscale: { label: 'Tailscale (recomendado)', short: 'Tailscale', text: 'Red privada gratis: directo entre compus, aunque tu internet tenga CGNAT. Cada amigo instala Tailscale y vos le compartís tu compu (si no, no le anda la dirección).' },
   playit: { label: 'Túnel de playit', short: 'playit.gg', text: 'Anda en cualquier casa y no muestra tu IP. Pasa por un intermediario: algo más de ping.' },
   directo: { label: 'Directo (sin túnel)', short: 'Directo', text: 'Bloque le pide al router que abra el puerto. Es lo que menos ping tiene. Los que tengan la dirección ven la IP de tu casa.' },
   propia: { label: 'Mi propia dirección', short: 'Propia', text: 'Ya abriste el puerto o tenés un dominio: escribí por dónde se entra. Bloque no usa ningún túnel.' },
@@ -206,6 +206,7 @@ function bindConnection() {
   $('conn-probe').addEventListener('click', probeDirect);
   $('conn-share-tunnel').addEventListener('click', shareTunnel);
   $('conn-tailscale').addEventListener('click', () => run(() => api.call('tailscale:download')));
+  $('tailscale-invite').addEventListener('click', () => run(() => api.call('open:external', 'tailscaleShare')));
   $('conn-duck').addEventListener('click', () => run(() => api.call('open:external', 'duckdns')));
   $('photos-add').addEventListener('click', () => addPhotos());
   $('photos-add-private').addEventListener('click', () => addPhotos(undefined, true));

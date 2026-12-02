@@ -942,6 +942,28 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     assert.strictEqual((await shared.share('uno', folder)).shared.version, 1);
   });
 
+  await test('Compartido: con túnel del grupo, la dirección es una sola para todos', async () => {
+    const { Shared } = core('shared');
+    const store = await bugStore('bug-tunel-grupo');
+    const folder = path.join(tmp, 'bug-tunel-grupo-carpeta');
+    fs.mkdirSync(folder);
+    const shared = new Shared(store, store.dataDir);
+    let meta = await shared.share('uno', folder);
+    // Antes se guardaba la IP de Tailscale de quien lo prendía.
+    await shared.setAddress(meta, '100.96.207.84');
+    assert.strictEqual((await shared.status(meta)).address, '100.96.207.84', 'sin túnel del grupo, se muestra la que hay');
+    await shared.setTunnel(meta, 'abc123');
+    meta = await store.get('uno');
+    let st = await shared.status(meta);
+    assert.ok(st.hasTunnel && st.address === null);
+    assert.strictEqual(await shared.tunnelSecret(meta), 'abc123');
+    await shared.setAddress(meta, '100.96.207.84');
+    assert.strictEqual((await shared.status(meta)).address, null, 'una IP de Tailscale no es la del túnel');
+    await shared.setAddress(meta, 'algo.joinmc.link');
+    st = await shared.status(meta);
+    assert.strictEqual(st.address, 'algo.joinmc.link');
+  });
+
   await test('Compartido: dos cambios seguidos no se pisan ni sueltan el server prendido', async () => {
     const { Shared } = core('shared');
     const store = await bugStore('bug-turnos');

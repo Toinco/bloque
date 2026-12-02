@@ -340,8 +340,14 @@ function renderAddress(server, running) {
     } else if (c.status === 'checking' || c.status === 'idle') {
       message = mode === 'playit' ? 'Activando el túnel y comprobando que se pueda entrar desde internet. Tarda cerca de medio minuto…' : 'Comprobando que se pueda entrar. Puede tardar un minuto…';
     } else if (c.status === 'ok') {
-      message = mode === 'tailscale' ? '✓ Se puede entrar desde tu red de Tailscale.' : '✓ Se puede entrar desde internet.';
-      tone = 'ok';
+      // Con Tailscale la prueba se hace desde esta misma compu: que ande acá no
+      // dice nada de los amigos, que tienen que estar en tu red de Tailscale.
+      if (mode === 'tailscale') {
+        message = 'Anda desde tu compu, pero tus amigos solo entran si tienen Tailscale abierto y les compartiste esta compu. Si no, usá "Túnel de playit" en Cómo entran tus amigos.';
+      } else {
+        message = '✓ Se puede entrar desde internet.';
+        tone = 'ok';
+      }
     } else if (c.status === 'unsure') {
       message = `La dirección responde (${c.ms} ms), pero no pude confirmar que sea este server.`;
       tone = 'bad';
@@ -350,6 +356,7 @@ function renderAddress(server, running) {
       tone = 'bad';
     }
     check.textContent = message;
+    $('tailscale-invite').hidden = !(running && mode === 'tailscale');
     check.className = `check${tone ? ` ${tone}` : ''}`;
   }
 

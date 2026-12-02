@@ -59,6 +59,8 @@ const EXTERNAL_LINKS = {
   curseforge: 'https://console.curseforge.com/',
   launcher: 'https://www.minecraft.net/download',
   duckdns: 'https://www.duckdns.org/',
+  // Ahí está "Share…" en esta compu: da un link para que cada amigo la sume a su Tailscale.
+  tailscaleShare: 'https://login.tailscale.com/admin/machines',
 };
 
 const SHARED_POLL_MS = 20000;
