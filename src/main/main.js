@@ -463,6 +463,7 @@ function hosting(id) {
 // Si el server es compartido, después se sube a la carpeta compartida y se
 // libera para que lo pueda prender otro.
 function afterStop(id) {
+  shared.markStopped(id);
   savingWorld++;
   const work = shared
     .exclusive(id, async () => {
@@ -598,9 +599,40 @@ function pushChat(id, entry) {
 
 // ---------- Servers compartidos: quién lo prendió, quién entró ----------
 
+// Apenas llega a esta compu el aviso de que otro lo prendió o apagó, se
+// actualiza: sin esperar a la próxima vuelta de pollShared (cada 20 s).
+const sharedWatchers = new Map();
+let watchTimer = null;
+function watchSharedFolders(folders) {
+  for (const [folder, watcher] of sharedWatchers) {
+    if (!folders.includes(folder)) {
+      watcher.close();
+      sharedWatchers.delete(folder);
+    }
+  }
+  for (const folder of folders) {
+    if (sharedWatchers.has(folder) || !fs.existsSync(folder)) continue;
+    try {
+      const watcher = fs.watch(folder, (event, name) => {
+        if (name && name !== 'prendido.json') return;
+        clearTimeout(watchTimer);
+        watchTimer = setTimeout(() => pollShared().catch(() => {}), 500);
+      });
+      watcher.on('error', () => {
+        watcher.close();
+        sharedWatchers.delete(folder);
+      });
+      sharedWatchers.set(folder, watcher);
+    } catch {
+      // Sin aviso del sistema, queda la revisión de cada 20 segundos.
+    }
+  }
+}
+
 async function pollShared() {
   const servers = await store.list().catch(() => []);
   const sharedServers = servers.filter((s) => s.shared);
+  watchSharedFolders(sharedServers.map((s) => s.shared.folder));
   const next = {};
   const folders = [];
   for (const meta of sharedServers) {
@@ -1279,6 +1311,7 @@ function registerIpc() {
       const status = await shared.status(before);
       if (!status || !status.available) throw new Error('No encuentro la carpeta compartida de ahora en esta compu.');
       if (status.host && !status.hostIsMe) throw new Error(`Lo tiene prendido ${status.host}. Pasalo cuando lo apague.`);
+      if (status.savingBy) throw new Error(`${status.savingBy} está subiendo el mundo. Pasalo cuando termine.`);
       await shared.pull(before);
       const { sharedId, folder } = before.shared;
       const target = p2p.folder(sharedId);

@@ -54,6 +54,11 @@ const hostedElsewhere = (server) => {
   const s = sharedStatus(server);
   return Boolean(s && s.host && !s.hostIsMe && !isActive(server));
 };
+// Otra compu lo acaba de apagar y todavía está subiendo el mundo.
+const savingElsewhere = (server) => {
+  const s = sharedStatus(server);
+  return s && s.savingBy && !isActive(server) ? s.savingBy : null;
+};
 
 // Con un server compartido apagado, cada cambio trae lo último de la carpeta
 // compartida y lo vuelve a subir: puede tardar unos segundos.
@@ -89,6 +94,7 @@ function renderSidebar() {
       let subText = `${typeLabel(server.type)} ${server.mcVersion}`;
       if (status === 'running') subText = `${state.runner.players.length} jugando`;
       else if (hostedElsewhere(server)) subText = `Lo prendió ${shortName(shared.host)}`;
+      else if (savingElsewhere(server)) subText = `Apagado · ${shortName(shared.savingBy)} lo está subiendo`;
       const sub = el('span', 'server-item-sub', subText);
       if (server.shared && !hostedElsewhere(server) && status !== 'running') sub.append(el('span', 'shared-mark', ' · compartido'));
       text.append(sub);
@@ -163,9 +169,13 @@ function renderServer() {
   $('server-chips').replaceChildren(...chips.map(([text, tone]) => el('span', `chip${tone ? ` ${tone}` : ''}`, text)));
 
   const pill = $('status-pill');
+  const saving = savingElsewhere(server);
   if (elsewhere) {
     pill.textContent = `Lo prendió ${shortName(shared.host)}`;
     pill.className = 'pill other';
+  } else if (saving) {
+    pill.textContent = 'Apagado · subiendo el mundo';
+    pill.className = 'pill busy';
   } else {
     pill.textContent = STATUS_LABELS[status];
     pill.className = `pill${status === 'running' ? ' running' : status === 'crashed' ? ' crashed' : status !== 'stopped' ? ' busy' : ''}`;
@@ -175,8 +185,14 @@ function renderServer() {
   const on = status === 'starting' || status === 'running' || status === 'stopping';
   power.textContent = on ? 'Apagar' : 'Prender';
   power.className = `mc-btn big ${on ? 'mc-red' : 'mc-green'}`;
-  power.disabled = status === 'stopping' || otherBusy || elsewhere;
-  power.title = otherBusy ? 'Ya hay otro server prendido. Apagalo primero.' : elsewhere ? `Lo tiene prendido ${shared.host}.` : '';
+  power.disabled = status === 'stopping' || otherBusy || elsewhere || Boolean(saving);
+  power.title = otherBusy
+    ? 'Ya hay otro server prendido. Apagalo primero.'
+    : elsewhere
+      ? `Lo tiene prendido ${shared.host}.`
+      : saving
+        ? `${saving} lo apagó y está subiendo el mundo. En un rato lo podés prender.`
+        : '';
   $('restart').hidden = !running;
 
   renderStats(server, { mine, status, running, elsewhere });
@@ -265,6 +281,8 @@ function renderSharedBanner(server) {
     text = 'Lo tenés prendido vos. Cuando lo apagues, se sube a la carpeta compartida solo lo que cambió del mundo.';
   } else if (shared.host && !shared.hostIsMe) {
     text = `${shortName(shared.host)} lo tiene prendido${shared.startedAt ? ` desde ${timeAgo(shared.startedAt)}` : ''}. Podés entrar a jugar con la dirección de abajo.`;
+  } else if (shared.savingBy) {
+    text = `${shortName(shared.savingBy)} lo apagó y está subiendo el mundo a la carpeta compartida. Cuando termine, lo puede prender cualquiera.`;
   } else if (!shared.upToDate && shared.savedBy) {
     text = `Hay una versión más nueva guardada por ${shortName(shared.savedBy)} (${timeAgo(shared.savedAt)}). Se baja sola cuando lo prendas.`;
   } else {
@@ -315,7 +333,12 @@ function renderAddress(server, running) {
 
   if (!needsLink && !linking) {
     const text = $('address-text');
-    text.textContent = info.address || (running && t.status === 'starting' ? 'Pidiendo dirección…' : 'Aparece cuando prendas el server');
+    // Prendido en otra compu sin túnel del grupo (Tailscale o un playit propio):
+    // la dirección es de esa compu y no queda guardada en la carpeta.
+    const hostName = hostedElsewhere(server) ? shortName(sharedStatus(server).host) : null;
+    text.textContent = info.address
+      || (running && t.status === 'starting' ? 'Pidiendo dirección…'
+        : hostName ? `Pedile la dirección a ${hostName}` : 'Aparece cuando prendas el server');
     text.classList.toggle('dim', !info.live);
     $('copy-address').disabled = !info.address;
 
@@ -327,9 +350,11 @@ function renderAddress(server, running) {
     let message = '';
     let tone = '';
     if (!running) {
-      if (hostedElsewhere(server)) {
+      if (hostName && info.address) {
         message = 'El server está prendido en otra compu: con esta dirección podés entrar vos también.';
         tone = 'ok';
+      } else if (hostName) {
+        message = `${hostName} lo prendió con su propio túnel (Tailscale o su playit), así que su dirección no aparece acá. Pedísela, o que lo prenda con "Túnel de playit" del grupo para que les aparezca a todos.`;
       } else if (info.address) {
         message = server.shared && !info.sharedTunnel
           ? 'Cada uno usa su propio túnel: la dirección depende de quién lo prenda.'

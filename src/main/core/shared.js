@@ -610,7 +610,11 @@ class Shared {
     const me = await this.me();
     const lock = await this.lockInfo(meta);
     if (lock && lock.machineId !== me.id) {
-      throw new Error(`Lo tiene prendido ${lock.host}. Cuando lo apague, vas a poder prenderlo vos.`);
+      throw new Error(
+        lock.saving
+          ? `${lock.host} lo acaba de apagar y está subiendo el mundo. En un rato vas a poder prenderlo vos.`
+          : `Lo tiene prendido ${lock.host}. Cuando lo apague, vas a poder prenderlo vos.`,
+      );
     }
     const now = new Date().toISOString();
     await writeJson(path.join(folder, LOCK_FILE), { host: me.name, machineId: me.id, startedAt: now, heartbeatAt: now, players: [] });
@@ -633,11 +637,25 @@ class Shared {
       const me = await this.me();
       const file = path.join(folder, LOCK_FILE);
       const lock = await readJson(file);
-      if (lock && lock.machineId === me.id) await writeJson(file, { ...lock, ...extra(), heartbeatAt: new Date().toISOString() }).catch(() => {});
+      if (!lock || lock.machineId !== me.id) return;
+      // Ya apagado: sigue avisando (para que nadie lo prenda con una versión
+      // vieja mientras se sube), pero sin jugadores y marcado como apagado.
+      const now = entry.saving ? { players: [], saving: true, stoppedAt: lock.stoppedAt || new Date().toISOString() } : extra();
+      await writeJson(file, { ...lock, ...now, heartbeatAt: new Date().toISOString() }).catch(() => {});
+      if (entry.saving && !lock.saving) this.hurry(meta, LOCK_FILE);
     };
     const timer = setInterval(() => beat().catch(() => {}), HEARTBEAT_MS);
     const entry = { timer, beat, on: true, idle: () => last.catch(() => {}) };
     this.heartbeats.set(meta.id, entry);
+  }
+
+  // El server se apagó, pero falta el backup y subir el mundo (puede tardar
+  // minutos). Los demás lo ven apagado enseguida en vez de recién al final.
+  markStopped(id) {
+    const entry = this.heartbeats.get(id);
+    if (!entry || entry.saving) return;
+    entry.saving = true;
+    entry.beat().catch(() => {});
   }
 
   // Manda un aviso en el momento (por ejemplo, cuando entra alguien).
@@ -810,8 +828,10 @@ class Shared {
       available: true,
       p2p: Boolean(meta.shared.p2p),
       inCloud: meta.shared.p2p || inCloud(folder),
-      host: lock ? lock.host : null,
+      host: lock && !lock.saving ? lock.host : null,
       hostIsMe: Boolean(lock && lock.machineId === me.id),
+      // Lo apagó y todavía está subiendo el mundo: todavía no se puede prender.
+      savingBy: lock && lock.saving && lock.machineId !== me.id ? lock.host : null,
       startedAt: lock ? lock.startedAt : null,
       players: lock && Array.isArray(lock.players) ? lock.players : [],
       savedAt: state ? state.savedAt : null,
