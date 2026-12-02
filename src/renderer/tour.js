@@ -125,3 +125,28 @@ $('tour-skip').addEventListener('click', endTour);
 document.addEventListener('keydown', (e) => {
   if (!$('tour').hidden && e.key === 'Escape') endTour();
 });
+
+// La capa del recorrido tapa toda la ventana y se queda con la rueda del mouse:
+// sin esto no se puede bajar mientras está abierto. Se pasa el scroll al
+// contenedor que de verdad scrollea (el del paso actual), y el recuadro lo sigue solo.
+function scrollerOf(node) {
+  for (let el = node && node.parentElement; el; el = el.parentElement) {
+    const oy = getComputedStyle(el).overflowY;
+    if ((oy === 'auto' || oy === 'scroll') && el.scrollHeight > el.clientHeight) return el;
+  }
+  return document.scrollingElement;
+}
+
+$('tour').addEventListener(
+  'wheel',
+  (e) => {
+    if (e.target.closest('#tour-bubble')) return;
+    const [id] = tour.steps[tour.i] || [];
+    const scroller = scrollerOf(id && $(id));
+    if (!scroller) return;
+    e.preventDefault();
+    const unit = e.deltaMode === 1 ? 16 : e.deltaMode === 2 ? scroller.clientHeight : 1;
+    scroller.scrollBy({ top: e.deltaY * unit, left: e.deltaX * unit });
+  },
+  { passive: false },
+);
