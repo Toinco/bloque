@@ -4,6 +4,17 @@ const crypto = require('crypto');
 const { execFile, spawn } = require('child_process');
 const { promisify } = require('util');
 
+// Para borrar la descarga anterior hay que usar el fs sin el truco de Electron:
+// con el normal, app.asar parece una carpeta, Electron la deja abierta y en
+// Windows el borrado falla con EBUSY. Fuera de Electron (pruebas) es el mismo fs.
+const rawFs = (() => {
+  try {
+    return require('original-fs');
+  } catch {
+    return fs;
+  }
+})();
+
 const execFileAsync = promisify(execFile);
 
 // Actualizaciones de Bloque entre amigos, sin servidor propio: cada compu con
@@ -155,7 +166,7 @@ class Updater {
     if (!info) throw new Error('No hay ninguna actualización disponible.');
     if (!this.app.isPackaged) throw new Error('Las actualizaciones se instalan solo en la app armada (no en modo desarrollo).');
     const work = path.join(this.dataDir, 'actualizaciones');
-    await fs.promises.rm(work, { recursive: true, force: true });
+    await rawFs.promises.rm(work, { recursive: true, force: true, maxRetries: 5, retryDelay: 300 });
     await fs.promises.mkdir(work, { recursive: true });
     const zip = path.join(work, info.file);
     if (info.github) {
