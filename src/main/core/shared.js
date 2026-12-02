@@ -4,7 +4,8 @@ const path = require('path');
 const crypto = require('crypto');
 const { execFile, execFileSync } = require('child_process');
 const { promisify } = require('util');
-const { SyncStore, manifestName } = require('./sync');
+const nbt = require('./nbt');
+const { SyncStore, manifestName, readObject, manifestComplete } = require('./sync');
 
 const execFileAsync = promisify(execFile);
 
@@ -190,6 +191,75 @@ function sameVersion(state, mine) {
   return state.version === mine.version && (!state.rev || !mine.rev || state.rev === mine.rev);
 }
 
+// ---------- Cuál versión es la buena ----------
+//
+// Cada versión guarda de qué versiones viene (su "linaje") y cuánto se jugó el
+// mundo (el reloj del juego, que solo avanza con el server prendido). Así, si
+// dos compus guardaron sin verse (una estaba dormida o sin internet), no gana
+// la que escribió último sino la que sigue a la otra; y si se separaron, la
+// que tiene más tiempo de juego. La otra queda en el Historial.
+
+const LINEAGE = 60;
+const STATE_CONFLICT_RE = /^estado\.sync-conflict-[\w-]+\.json$/;
+const LEVEL_RE = /^[^/\\]+\/level\.dat$/;
+const lineageOf = (s) => (s && Array.isArray(s.lineage) ? s.lineage : []);
+
+// ¿a viene de b?
+function descends(a, b) {
+  return Boolean(b && b.rev) && lineageOf(a).includes(b.rev);
+}
+
+// ¿a le gana a b?
+function beats(a, b) {
+  if (!b) return Boolean(a);
+  if (!a) return false;
+  if (a.rev && a.rev === b.rev) return false;
+  // Lo de esta compu con juego sin guardar no es igual a la versión de la que salió.
+  if (descends(a, b) && !b.dirty) return true;
+  if (descends(b, a) && !a.dirty) return false;
+  const va = a.version || 0;
+  const vb = b.version || 0;
+  // Dos versiones viejas (sin linaje) con distinto número: la de número más alto, como antes.
+  const legacy = !lineageOf(a).length && !lineageOf(b).length && va !== vb;
+  if (!legacy && a.ticks != null && b.ticks != null && a.ticks !== b.ticks) return a.ticks > b.ticks;
+  if (va !== vb) return va > vb;
+  return String(a.savedAt || '') > String(b.savedAt || '');
+}
+
+// Suma el reloj del juego (Data.Time) de cada level.dat. null si no hay ninguno.
+function ticksOf(buffers) {
+  let total = 0;
+  let any = false;
+  for (const buf of buffers) {
+    try {
+      const time = nbt.parseAny(buf).Data.Time;
+      if (time === undefined) continue;
+      total += Number(nbt.toNumber(time));
+      any = true;
+    } catch {
+      // Un level.dat roto no cuenta.
+    }
+  }
+  return any ? total : null;
+}
+
+// Tiempo de juego del server de esta compu.
+async function localTicks(dir) {
+  let entries = [];
+  try {
+    entries = await fs.promises.readdir(dir, { withFileTypes: true });
+  } catch {
+    return null;
+  }
+  const buffers = [];
+  for (const entry of entries) {
+    if (!entry.isDirectory()) continue;
+    const buf = await fs.promises.readFile(path.join(dir, entry.name, 'level.dat')).catch(() => null);
+    if (buf) buffers.push(buf);
+  }
+  return ticksOf(buffers);
+}
+
 class Shared {
   constructor(store, dataDir) {
     this.store = store;
@@ -200,6 +270,66 @@ class Shared {
     this.hosting = () => false;
     this.machine = null;
     this.sync = new SyncStore(dataDir);
+    this.tickCache = new Map();
+  }
+
+  // Lo que dicen estado.json y las copias que deja Syncthing si dos compus lo
+  // escribieron sin verse.
+  async candidates(folder) {
+    const names = (await fs.promises.readdir(folder).catch(() => [])).filter((n) => n === STATE_FILE || STATE_CONFLICT_RE.test(n));
+    const list = [];
+    for (const name of names) {
+      const state = await readJson(path.join(folder, name));
+      if (state && Number.isInteger(state.version)) list.push({ ...state, file: name });
+    }
+    return list;
+  }
+
+  // La versión vigente del grupo (null si todavía no hay ninguna).
+  async current(folder, list) {
+    list = list || (await this.candidates(folder));
+    if (!list.length) return null;
+    if (list.length > 1) for (const s of list) await this.withTicks(folder, s);
+    return list.reduce((best, s) => (beats(s, best) ? s : best));
+  }
+
+  // Completa el tiempo de juego de una versión guardada (null si no se sabe).
+  async withTicks(folder, state) {
+    if (state.ticks != null) return state;
+    const key = `${state.version}:${state.rev || ''}`;
+    if (this.tickCache.has(key)) {
+      state.ticks = this.tickCache.get(key);
+      return state;
+    }
+    const manifest = await this.sync.manifest(folder, state.manifest || manifestName(state.version), state.rev).catch(() => null);
+    let ticks = manifest && manifest.ticks != null ? manifest.ticks : null;
+    if (ticks == null && manifest && manifest.files) {
+      const buffers = [];
+      let missing = false;
+      for (const [rel, { h }] of Object.entries(manifest.files)) {
+        if (!LEVEL_RE.test(rel)) continue;
+        const buf = await readObject(folder, h);
+        if (buf) buffers.push(buf);
+        else missing = true;
+      }
+      ticks = missing ? null : ticksOf(buffers);
+    }
+    if (ticks != null) this.tickCache.set(key, ticks);
+    state.ticks = ticks;
+    return state;
+  }
+
+  // La versión que tiene esta compu. dirty: se jugó desde que se bajó o se subió.
+  async localState(meta) {
+    const ticks = await localTicks(this.store.dir(meta.id));
+    const base = meta.shared.ticks;
+    return {
+      version: meta.shared.version || 0,
+      rev: meta.shared.rev || null,
+      lineage: lineageOf(meta.shared),
+      ticks,
+      dirty: base != null && ticks != null && ticks !== base,
+    };
   }
 
   // Identifica a esta compu, para saber quién tiene el server prendido.
@@ -238,26 +368,39 @@ class Shared {
     return Object.fromEntries(SHARED_KEYS.map((k) => [k, meta[k] === undefined ? null : meta[k]]));
   }
 
-  // Sube la versión local a la carpeta compartida. Si mientras tanto otro subió
-  // una versión más nueva, no la pisa: guarda la propia aparte, como conflicto.
+  // Sube la versión local a la carpeta compartida. Si mientras tanto otra compu
+  // guardó una versión que le gana a esta (ver beats), no la pisa: guarda la
+  // propia aparte, como conflicto.
   async push(meta, onProgress) {
     const folder = this.folderOf(meta);
     const me = await this.me();
-    const state = (await readJson(path.join(folder, STATE_FILE))) || { version: 0 };
+    const list = await this.candidates(folder);
+    const state = (await this.current(folder, list)) || { version: 0 };
     const info = { savedAt: new Date().toISOString(), savedBy: me.name, settings: this.sharedSettings(meta) };
     const dir = this.store.dir(meta.id);
+    const local = await this.localState(meta);
 
     if (!sameVersion(state, meta.shared)) {
-      await this.saveConflict(meta, folder, onProgress);
-      throw new Error(
-        'Otra persona guardó el server mientras lo tenías prendido. Para no pisar su mundo, el tuyo quedó guardado aparte: lo podés recuperar desde Historial de versiones.',
-      );
+      // Lo de esta compu sigue a lo de la carpeta, o se separaron y acá se jugó
+      // más (la de la carpeta la guardó una compu con una copia vieja): se sube
+      // igual y la otra queda en el Historial. Si no, la de acá se guarda aparte.
+      await this.withTicks(folder, state);
+      if (!(local.version > 0 && beats(local, state))) {
+        await this.saveConflict(meta, folder, onProgress);
+        throw new Error(
+          `${state.savedBy || 'Otra persona'} guardó el server con más tiempo de juego que el tuyo. Para no pisar su mundo, el tuyo quedó guardado aparte: lo podés recuperar desde Historial de versiones.`,
+        );
+      }
     }
 
-    const version = state.version + 1;
+    // Nunca reusa el número de una versión que ya subió esta compu.
+    const version = Math.max(state.version || 0, local.version) + 1;
     const rev = crypto.randomUUID();
     const name = manifestName(version);
-    const manifest = await this.sync.upload(folder, dir, meta.id, excluded(meta), { ...info, version, rev }, name, onProgress);
+    // Todas las versiones que había quedan como anteriores a esta.
+    const lineage = [...new Set([local.rev, ...list.map((s) => s.rev), ...local.lineage, ...lineageOf(state)].filter(Boolean))].slice(0, LINEAGE);
+    const ticks = local.ticks;
+    const manifest = await this.sync.upload(folder, dir, meta.id, excluded(meta), { ...info, version, rev, lineage, ticks }, name, onProgress);
     await writeJson(path.join(folder, STATE_FILE), {
       format: FORMAT,
       version,
@@ -266,33 +409,62 @@ class Shared {
       size: manifest.size,
       savedAt: info.savedAt,
       savedBy: me.name,
+      ticks,
+      lineage,
     });
+    // Las copias en conflicto de estado.json ya quedaron atrás (sus mundos siguen en el Historial).
+    for (const s of list) if (s.file !== STATE_FILE) await fs.promises.rm(path.join(folder, s.file), { force: true }).catch(() => {});
     // El .zip del formato viejo ya no hace falta.
     await fs.promises.rm(path.join(folder, ARCHIVE), { force: true });
     await this.setInfo(meta, { format: FORMAT, mcVersion: meta.mcVersion, releaseTime: meta.releaseTime, javaMajor: meta.javaMajor });
     await this.sync.prune(folder).catch(() => {});
     this.hurry(meta);
-    return this.store.setFlags(meta.id, { shared: { ...meta.shared, version, rev } });
+    return this.store.setFlags(meta.id, { shared: { ...meta.shared, version, rev, lineage, ticks } });
   }
 
-  // Trae la última versión de la carpeta compartida, si es más nueva que la local.
-  async pull(meta, onProgress) {
+  // Trae la última versión de la carpeta compartida, si le gana a la local.
+  //
+  // opts.offline: la compu que tiene la versión más nueva no está conectada (y
+  // nadie la está mandando). En vez de no dejar prender, se usa la de esta
+  // compu y se avisa en opts.usedLocal; al apagar, la que tenga más tiempo de
+  // juego queda como la del grupo y la otra en el Historial.
+  async pull(meta, onProgress, opts = {}) {
     const folder = this.folderOf(meta);
-    const state = await readJson(path.join(folder, STATE_FILE));
+    const state = await this.current(folder);
     if (!state) throw new Error('La carpeta compartida todavía no terminó de sincronizarse. Esperá un poco.');
     if (sameVersion(state, meta.shared)) return meta;
+    const local = await this.localState(meta);
+    const has = local.version > 0;
+    await this.withTicks(folder, state);
+    // Lo de esta compu es lo más nuevo (la otra versión la guardó una compu con
+    // una copia vieja, o acá todavía no se subió lo último): no se pisa.
+    if (has && beats(local, state)) return meta;
+    if ((state.format || 1) > FORMAT) throw new Error('Este server se guardó con una versión más nueva de Bloque. Actualizá la app.');
+
+    let manifest = null;
+    if ((state.format || 1) >= 2) {
+      manifest = await this.sync.manifest(folder, state.manifest || manifestName(state.version), state.rev);
+      if (!manifest || !manifestComplete(folder, manifest)) {
+        if (opts.offline && has) {
+          opts.usedLocal = { savedBy: state.savedBy || null, savedAt: state.savedAt || null };
+          return meta;
+        }
+        throw new Error(
+          opts.offline
+            ? `La última versión del server (guardada por ${state.savedBy || 'otra persona'}) todavía no llegó a esta compu, y la compu que la tiene no está conectada. Pedile que abra Bloque un momento.`
+            : `Se está bajando la última versión del server (guardada por ${state.savedBy || 'otra persona'}). Esperá a que termine y probá de nuevo.`,
+        );
+      }
+    }
     // Dos compus guardaron sin verse (una estaba sin internet): antes de traer
     // la del grupo, la de esta compu se guarda en el historial.
-    const forked = meta.shared.rev && state.rev && meta.shared.rev !== state.rev && state.version <= meta.shared.version;
+    const forked = local.rev && state.rev && local.rev !== state.rev && (local.dirty || (!descends(state, local) && (lineageOf(state).length > 0 || state.version <= local.version)));
     if (forked) await this.saveConflict(meta, folder, onProgress);
     if ((state.format || 1) < 2) return this.pullZip(meta, folder, state);
-    if (state.format > FORMAT) throw new Error('Este server se guardó con una versión más nueva de Bloque. Actualizá la app.');
 
-    const manifest = await this.sync.manifest(folder, state.manifest || manifestName(state.version), state.rev);
-    if (!manifest) throw new Error('La carpeta compartida todavía no terminó de sincronizarse. Esperá un poco y probá de nuevo.');
     await fs.promises.mkdir(this.store.dir(meta.id), { recursive: true });
     await this.sync.download(folder, this.store.dir(meta.id), meta.id, excluded(meta), manifest, onProgress);
-    return this.applySettings(meta, manifest.settings, state.version, state.rev);
+    return this.applySettings(meta, manifest.settings, state.version, state.rev, lineageOf(state), state.ticks);
   }
 
   async saveConflict(meta, folder, onProgress) {
@@ -307,9 +479,9 @@ class Shared {
     if (meta.shared && meta.shared.p2p && this.p2p) this.p2p.scan(meta.shared.sharedId, sub).catch(() => {});
   }
 
-  async applySettings(meta, settings, version, rev) {
+  async applySettings(meta, settings, version, rev, lineage = [], ticks = null) {
     const merged = Object.fromEntries(Object.entries(settings || {}).filter(([k]) => SHARED_KEYS.includes(k)));
-    return this.store.setFlags(meta.id, { ...merged, shared: { ...meta.shared, version, rev: rev || null } });
+    return this.store.setFlags(meta.id, { ...merged, shared: { ...meta.shared, version, rev: rev || null, lineage, ticks: ticks == null ? null : ticks } });
   }
 
   // Formato 1: un .zip con todo el server.
@@ -351,9 +523,18 @@ class Shared {
   // Versiones guardadas en la carpeta compartida (las últimas 15 y los conflictos).
   async versions(meta) {
     const folder = this.folderOf(meta);
-    const state = await readJson(path.join(folder, STATE_FILE));
+    const state = await this.current(folder);
     const list = await this.sync.listVersions(folder);
-    return list.map((v) => ({ ...v, current: Boolean(state && v.version === state.version && (!state.rev || !v.rev || v.rev === state.rev)) }));
+    // Syncthing puede dejar varias copias de la misma versión: se muestra una.
+    const seen = new Set();
+    const unique = list.filter((v) => {
+      if (!v.rev) return true;
+      const key = `${v.rev}:${v.conflict}`;
+      if (seen.has(key)) return false;
+      seen.add(key);
+      return true;
+    });
+    return unique.map((v) => ({ ...v, current: Boolean(state && v.version === state.version && (!state.rev || !v.rev || v.rev === state.rev)) }));
   }
 
   // Vuelve el server a una versión guardada: la baja y la sube como la más nueva
@@ -449,6 +630,8 @@ class Shared {
 
   async session(id, change) {
     let meta = await this.store.get(id);
+    // Que lleguen primero los cambios de los demás (por ejemplo, si la compu recién se despierta).
+    if (meta.shared && meta.shared.p2p && this.p2p) await this.p2p.prepare(meta.shared.sharedId).catch(() => null);
     await this.acquire(meta);
     try {
       meta = await this.pull(meta);
@@ -570,7 +753,7 @@ class Shared {
     if (!fs.existsSync(path.join(folder, INFO_FILE))) return { available: false };
     const [info, state, lock, tunnel, me] = await Promise.all([
       readJson(path.join(folder, INFO_FILE)),
-      readJson(path.join(folder, STATE_FILE)),
+      this.current(folder).catch(() => null),
       this.lockInfo(meta).catch(() => null),
       readJson(path.join(folder, TUNNEL_FILE)),
       this.me(),
@@ -655,4 +838,4 @@ class Shared {
   }
 }
 
-module.exports = { Shared, inviteCode, cloudRoots, INFO_FILE, excluded };
+module.exports = { Shared, inviteCode, cloudRoots, INFO_FILE, excluded, beats };

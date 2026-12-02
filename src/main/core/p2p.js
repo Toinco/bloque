@@ -513,19 +513,29 @@ class P2P extends EventEmitter {
     }
   }
 
-  // Antes de prender: espera un momento a que se conecten los demás y no deja
-  // prender con una versión a medio bajar.
-  async prepare(sharedId, waitMs = 8000) {
+  // Antes de prender o cambiar algo: espera un momento a que se conecten los
+  // demás y lleguen sus cambios (por ejemplo, si la compu recién se despierta).
+  // No traba nada: si falta algo, decide shared.pull con `receiving`.
+  async prepare(sharedId, waitMs = 15000) {
     await this.start();
     const end = Date.now() + waitMs;
     let live = null;
+    let calm = 0;
     for (;;) {
       const { connections = {} } = await this.api('GET', '/rest/system/connections');
       live = await this.refresh(sharedId, connections);
-      if ((live.peers && live.idle && !live.need) || live.members === 1 || Date.now() > end) break;
-      await sleep(700);
+      if (live.members === 1) break;
+      // Dos vistazos seguidos sin nada pendiente: recién conectado, Syncthing
+      // puede decir "nada pendiente" antes de recibir la lista del otro.
+      if (live.peers && live.idle && !live.need) {
+        if (++calm >= 2) break;
+      } else calm = 0;
+      if (Date.now() > end) break;
+      await sleep(1500);
     }
-    if (live.need) throw new Error(`Todavía se está bajando la última versión del mundo (${live.percent}%). ${live.peers ? 'Esperá a que termine.' : 'Falta que un amigo que la tenga abra Bloque.'}`);
+    // ¿Alguien conectado está mandando algo? Si no, lo que falte lo tiene una
+    // compu que no está: no tiene sentido esperarla.
+    live.receiving = Boolean(live.peers && !live.idle && live.need);
     return live;
   }
 }

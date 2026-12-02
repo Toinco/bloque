@@ -1386,20 +1386,27 @@ async function launchServer(id) {
   } else {
     // Server compartido: se toma, se trae lo último y recién ahí se prende.
     let alone = false;
+    const pulled = {};
     if (meta.shared.p2p) {
       const live = await p2p.prepare(meta.shared.sharedId);
       alone = live.members > 1 && !live.peers;
+      // Si la compu que tiene lo último no está, se prende con lo de esta.
+      pulled.offline = !live.receiving;
     }
     await shared.acquire(meta);
     try {
       send('shared:changed', { serverId: id, status: 'downloading' });
-      meta = await shared.pull(meta, (p) => send('shared:changed', { serverId: id, status: 'downloading', ...p }));
+      meta = await shared.pull(meta, (p) => send('shared:changed', { serverId: id, status: 'downloading', ...p }), pulled);
       send('shared:changed', { serverId: id, status: 'ready' });
       const prep = await prepareStart(meta);
       await runner.start(id, { trial: prep.trial }).catch((err) => startFailed(meta, err));
       features.afterStart(prep.notes);
       shared.startHeartbeat(meta, () => ({ players: runner.state().players }));
-      if (alone) runner.pushLine('Ninguna otra compu del grupo está conectada: uso la última versión que hay en esta. Si alguien jugó después, las dos versiones quedan en el Historial.', 'info');
+      if (pulled.usedLocal) {
+        const who = pulled.usedLocal.savedBy ? pulled.usedLocal.savedBy.replace(/\s*\(.*\)$/, '') : 'otra persona';
+        runner.pushLine(`La última versión la guardó ${who}, pero su compu no está conectada y no llegó a pasarla. Prendí con la versión de esta compu. No se pierde nada: al apagar queda como la del grupo la que tenga más tiempo de juego, y la otra en el Historial.`, 'info');
+        notify('Prendí con la versión de esta compu', `La última la tiene ${who} y su compu no está conectada. Las dos quedan guardadas.`);
+      } else if (alone) runner.pushLine('Ninguna otra compu del grupo está conectada: uso la última versión que hay en esta. Si alguien jugó después, queda como la del grupo la que tenga más tiempo de juego, y la otra en el Historial.', 'info');
     } catch (err) {
       await shared.release(meta).catch(() => {});
       send('shared:changed', { serverId: id, status: 'ready' });

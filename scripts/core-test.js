@@ -746,6 +746,144 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     assert.equal(fs.readFileSync(path.join(b.store.dir(mb.id), 'world', 'level.dat'), 'utf8'), 'de beto');
   });
 
+  // level.dat con el reloj del juego en `time` (lo que se usa para saber cuánto se jugó).
+  const levelDat = (time) => {
+    const nbt = core('nbt');
+    const { TAG, TYPES } = nbt;
+    const typed = (obj, types) => Object.defineProperty(obj, TYPES, { value: types, enumerable: false });
+    const root = typed({ Data: typed({ Time: BigInt(time), LevelName: 'world' }, { Time: TAG.LONG, LevelName: TAG.STRING }) }, { Data: TAG.COMPOUND });
+    return zlib.gzipSync(nbt.serialize(root));
+  };
+  // Dos compus (Ana y Beto) con el mismo server compartido en `folder`.
+  const pair = async (label) => {
+    const { Shared } = core('shared.js');
+    const { ServerStore } = core('servers');
+    const folder = path.join(tmp, `${label}-grupo`);
+    fs.mkdirSync(folder);
+    const make = (who) => {
+      const store = new ServerStore(path.join(tmp, `${label}-${who}`));
+      const s = new Shared(store, path.join(tmp, `${label}-${who}`));
+      s.machine = { id: who, name: who };
+      return { store, s };
+    };
+    const a = make('ana');
+    const dir = path.join(a.store.root, 'srv-aaaaaa');
+    fs.mkdirSync(path.join(dir, 'world'), { recursive: true });
+    fs.writeFileSync(path.join(dir, 'world', 'level.dat'), levelDat(1000));
+    fs.writeFileSync(path.join(dir, 'world', 'r.0.0.mca'), 'mundo inicial');
+    await a.store.writeMeta({ id: 'srv-aaaaaa', name: 'X', type: 'paper', mcVersion: '26.3', port: 25565, createdAt: 'x' });
+    await a.s.share('srv-aaaaaa', folder, { p2p: true });
+    a.id = 'srv-aaaaaa';
+    const b = make('beto');
+    b.id = (await b.s.join(folder, { p2p: true })).id;
+    const world = (who) => fs.readFileSync(path.join(who.store.dir(who.id), 'world', 'r.0.0.mca'), 'utf8');
+    const play = (who, ticks, text) => {
+      fs.writeFileSync(path.join(who.store.dir(who.id), 'world', 'level.dat'), levelDat(ticks));
+      fs.writeFileSync(path.join(who.store.dir(who.id), 'world', 'r.0.0.mca'), text);
+    };
+    return { folder, a, b, world, play };
+  };
+  // Lo que hace Syncthing cuando dos compus escribieron el mismo archivo sin verse:
+  // se queda con una y la otra la deja como "<nombre>.sync-conflict-…".
+  const syncthingMerge = (folder, winner, loser) => {
+    for (const rel of fs.readdirSync(loser, { recursive: true }).map(String)) {
+      const from = path.join(loser, rel);
+      if (fs.statSync(from).isDirectory()) continue;
+      const to = path.join(winner, rel);
+      if (!fs.existsSync(to)) {
+        fs.mkdirSync(path.dirname(to), { recursive: true });
+        fs.copyFileSync(from, to);
+      } else if (!fs.readFileSync(to).equals(fs.readFileSync(from))) {
+        const ext = path.extname(rel);
+        fs.copyFileSync(from, path.join(winner, `${rel.slice(0, -ext.length)}.sync-conflict-20261201-231653-RGIQG3M${ext}`));
+      }
+    }
+    fs.rmSync(folder, { recursive: true, force: true });
+    fs.cpSync(winner, folder, { recursive: true });
+  };
+
+  await test('Compartido: una compu dormida que guarda un mundo viejo no pisa lo jugado', async () => {
+    const { folder, a, b, world, play } = await pair('dormida');
+    const beto = `${folder}-beto`;
+    const ana = `${folder}-ana`;
+    fs.cpSync(folder, beto, { recursive: true });
+    fs.cpSync(folder, ana, { recursive: true });
+    // Beto juega 2 horas y guarda. Ana (con la compu recién despierta, sin
+    // haber recibido lo de Beto) cambia un ajuste y guarda DESPUÉS.
+    await b.store.setFlags(b.id, { shared: { ...(await b.store.get(b.id)).shared, folder: beto } });
+    play(b, 145000, 'lo que jugó beto');
+    await b.s.push(await b.store.get(b.id));
+    await a.store.setFlags(a.id, { shared: { ...(await a.store.get(a.id)).shared, folder: ana } });
+    await a.s.push(await a.store.get(a.id));
+    // Syncthing se queda con el estado.json de Ana (el último escrito).
+    syncthingMerge(folder, ana, beto);
+    for (const who of [a, b]) await who.store.setFlags(who.id, { shared: { ...(await who.store.get(who.id)).shared, folder } });
+    assert.equal(JSON.parse(fs.readFileSync(path.join(folder, 'estado.json'), 'utf8')).savedBy, 'ana');
+    // Aun así, la del grupo es la de Beto.
+    assert.equal((await a.s.status(await a.store.get(a.id))).savedBy, 'beto');
+    // Beto prende: se queda con lo suyo, no le baja el mundo viejo.
+    await b.s.pull(await b.store.get(b.id));
+    assert.equal(world(b), 'lo que jugó beto');
+    // Ana prende: le llega lo de Beto.
+    await a.s.pull(await a.store.get(a.id));
+    assert.equal(world(a), 'lo que jugó beto');
+    // Beto guarda de nuevo: queda una sola versión vigente y las copias en conflicto se limpian.
+    play(b, 150000, 'beto sigue');
+    await b.s.push(await b.store.get(b.id));
+    assert.ok(!fs.readdirSync(folder).some((n) => n.startsWith('estado.sync-conflict')));
+    await a.s.pull(await a.store.get(a.id));
+    assert.equal(world(a), 'beto sigue');
+    // El historial muestra una sola vez cada versión.
+    const versions = await a.s.versions(await a.store.get(a.id));
+    const revs = versions.filter((v) => v.rev).map((v) => `${v.rev}:${v.conflict}`);
+    assert.equal(new Set(revs).size, revs.length);
+  });
+
+  await test('Compartido: si la compu que tiene lo último no está, se prende igual sin perder nada', async () => {
+    const { folder, a, b, world, play } = await pair('apagada');
+    // Beto juega y guarda, pero su compu se apaga antes de pasar el mundo:
+    // a Ana le llega la lista (estado y versión) pero no los archivos.
+    const beto = `${folder}-beto`;
+    fs.cpSync(folder, beto, { recursive: true });
+    await b.store.setFlags(b.id, { shared: { ...(await b.store.get(b.id)).shared, folder: beto } });
+    play(b, 90000, 'lo de beto');
+    await b.s.push(await b.store.get(b.id));
+    const objects = (dir) => new Set(fs.readdirSync(path.join(dir, 'objetos'), { recursive: true }).map(String));
+    const had = objects(folder);
+    fs.cpSync(beto, folder, { recursive: true, filter: (src) => !src.includes(`${path.sep}objetos${path.sep}`) || had.has(path.relative(path.join(beto, 'objetos'), src)) || fs.statSync(src).isDirectory() });
+    // Antes: "Todavía se está bajando… (99%)" y no dejaba prender.
+    await assert.rejects(a.s.pull(await a.store.get(a.id)), /Se está bajando/);
+    const opts = { offline: true };
+    await a.s.pull(await a.store.get(a.id), null, opts);
+    assert.equal(opts.usedLocal.savedBy, 'beto');
+    assert.equal(world(a), 'mundo inicial');
+    // Ana juega más que Beto: al apagar, la de Ana queda como la del grupo.
+    play(a, 200000, 'lo de ana');
+    await a.s.push(await a.store.get(a.id));
+    // Cuando Beto vuelve, se queda lo de Ana y lo de Beto está en el historial.
+    fs.cpSync(beto, folder, { recursive: true, filter: (src) => !/estado.*\.json$/.test(src) });
+    await b.store.setFlags(b.id, { shared: { ...(await b.store.get(b.id)).shared, folder } });
+    await b.s.pull(await b.store.get(b.id));
+    assert.equal(world(b), 'lo de ana');
+    const versions = await b.s.versions(await b.store.get(b.id));
+    assert.ok(versions.some((v) => v.savedBy === 'beto' && !v.current), 'lo de Beto tiene que estar en el historial');
+  });
+
+  await test('Compartido: volver a una versión anterior (con menos juego) les llega a todos', async () => {
+    const { a, b, world, play } = await pair('restaurar');
+    play(a, 5000, 'primera');
+    await a.s.push(await a.store.get(a.id));
+    const old = (await a.s.versions(await a.store.get(a.id))).find((v) => v.current).name;
+    play(a, 9000, 'segunda');
+    await a.s.push(await a.store.get(a.id));
+    await b.s.pull(await b.store.get(b.id));
+    assert.equal(world(b), 'segunda');
+    await a.s.restoreVersion(a.id, old);
+    assert.equal(world(a), 'primera');
+    await b.s.pull(await b.store.get(b.id));
+    assert.equal(world(b), 'primera');
+  });
+
   await test('Estadísticas: el mismo jugador con dos identificadores sale una vez', () => {
     const { mergeByName } = core('stats.js');
     const list = mergeByName([{ uuid: 'a', name: 'toinco', hours: 4, mined: 10 }, { uuid: 'b', name: 'Toinco', hours: 1, mined: 5 }, { uuid: 'c', name: 'otro', hours: 2, mined: 1 }]);

@@ -129,6 +129,23 @@ function objectPaths(folder, h) {
   return { raw: path.join(dir, h), gz: path.join(dir, `${h}.gz`) };
 }
 
+// Contenido de un objeto (ya descomprimido), o null si todavía no llegó.
+async function readObject(folder, h) {
+  const { raw, gz } = objectPaths(folder, h);
+  try {
+    if (fs.existsSync(gz)) return zlib.gunzipSync(await fs.promises.readFile(gz));
+    if (fs.existsSync(raw)) return await fs.promises.readFile(raw);
+  } catch {
+    // A medio llegar.
+  }
+  return null;
+}
+
+// ¿Están todos los archivos de esta versión en la carpeta compartida?
+function manifestComplete(folder, manifest) {
+  return Object.values((manifest && manifest.files) || {}).every(({ h }) => objectExists(folder, h));
+}
+
 function objectExists(folder, h) {
   const { raw, gz } = objectPaths(folder, h);
   return fs.existsSync(raw) || fs.existsSync(gz);
@@ -462,4 +479,4 @@ async function mirrorManifest(from, to, name) {
   return copied;
 }
 
-module.exports = { SyncStore, manifestName, padVersion, hashFile, walk, objectsSize, mirrorManifest, VERSIONS, OBJECTS };
+module.exports = { SyncStore, manifestName, padVersion, hashFile, walk, objectsSize, mirrorManifest, readObject, manifestComplete, VERSIONS, OBJECTS };
