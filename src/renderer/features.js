@@ -30,7 +30,7 @@ function renderServerExtras(server, { running }) {
   }
   // Tailscale como alternativa
   const ts = extra.tailscale;
-  const showTs = Boolean(ts && ts.running && ts.ip && running);
+  const showTs = Boolean(ts && ts.running && ts.ip && running && state.tunnel.mode !== 'tailscale');
   $('tailscale-row').hidden = !showTs;
   if (showTs) $('tailscale-text').textContent = `${ts.ip}:${server.port || 25565}`;
   // Filtro del chat

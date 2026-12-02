@@ -35,7 +35,7 @@
   };
   const id = (await window.bloque.call('servers:list'))[0].id;
 
-  await check('Puede prender y unirse; no crear', () => { shows('power', 'join-shared', 'role-note'); hides('new-server', 'conn-open'); });
+  await check('Puede prender y unirse; no crear', () => { shows('power', 'join-shared', 'role-note'); hides('new-server'); });
   await check('Consola sin comandos', async () => { await tab('console'); shows('console'); hides('command-form'); });
   await check('Chat sin filtro', async () => { await tab('chat'); shows('chat-form'); hides('filter-toggle', 'filter-edit'); });
   await check('Jugadores solo para mirar', async () => {
@@ -81,12 +81,20 @@
     shows('backup-list', 'activity-list');
     hides('backup-now', 'backup-auto', 'cloud-set');
   });
-  await check('Sin Ajustes del server', async () => {
-    if (!document.querySelector('.tab[data-tab="settings"]').hidden) throw new Error('se ve la pestaña');
-    onShortcut('tab-9');
+  await check('En Ajustes solo la memoria de su compu', async () => {
+    await tab('settings');
+    shows('set-ram', 'save-settings');
+    hides('set-name', 'set-offline', 'auto-restart');
     onShortcut('new');
     await wait(200);
-    hides('tab-settings', 'modal-create');
+    hides('modal-create');
+  });
+  await check('Puede elegir cómo entran a su compu, sin tocar el puerto', async () => {
+    document.getElementById('conn-open').click();
+    await wait(300);
+    shows('conn-modes');
+    if (!document.getElementById('conn-port').disabled) throw new Error('puede cambiar el puerto');
+    closeModal('modal-connection');
   });
   await check('Ajustes de la app: sí los suyos, no los del admin', async () => {
     document.getElementById('open-app-settings').click();
@@ -98,6 +106,7 @@
   await check('Aunque se salte la interfaz, no puede cambiar nada', async () => {
     await denied('server:command', 'op yo');
     await denied('servers:update', id, { name: 'x' });
+    await denied('connection:set', id, { mode: 'playit', port: 25570 });
     await denied('servers:delete', id);
     await denied('servers:create', {});
     await denied('world:set', id, {});

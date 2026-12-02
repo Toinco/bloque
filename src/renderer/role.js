@@ -16,10 +16,9 @@ const tabAllowed = (name) => {
   return Boolean(tab) && !tab.hidden;
 };
 
-// En Ajustes, a un miembro solo le sirve la parte de los compartidos.
+// En Ajustes, un miembro ve la memoria de su compu y la parte de los compartidos.
 function renderRoleTabs() {
-  const server = selected();
-  document.querySelector('.tab[data-tab="settings"]').hidden = !isAdmin() && !(server && server.shared);
+  document.querySelector('.tab[data-tab="settings"]').hidden = false;
   if (!tabAllowed(currentTab())) showTab('console');
 }
 

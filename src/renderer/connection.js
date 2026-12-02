@@ -2,14 +2,14 @@
 // puerto), fotos que aparecen al instante y sus botones.
 
 const CONNECTIONS = {
+  tailscale: { label: 'Tailscale (recomendado)', short: 'Tailscale', text: 'Red privada gratis: directo entre compus, aunque tu internet tenga CGNAT. Cada amigo instala Tailscale y entra a tu red.' },
   playit: { label: 'Túnel de playit', short: 'playit.gg', text: 'Anda en cualquier casa y no muestra tu IP. Pasa por un intermediario: algo más de ping.' },
   directo: { label: 'Directo (sin túnel)', short: 'Directo', text: 'Bloque le pide al router que abra el puerto. Es lo que menos ping tiene. Los que tengan la dirección ven la IP de tu casa.' },
-  tailscale: { label: 'Tailscale', short: 'Tailscale', text: 'Red privada gratis: directo entre compus, aunque tu internet tenga CGNAT. Cada amigo instala Tailscale y entra a tu red.' },
   propia: { label: 'Mi propia dirección', short: 'Propia', text: 'Ya abriste el puerto o tenés un dominio: escribí por dónde se entra. Bloque no usa ningún túnel.' },
 };
 
 function connectionOf(server) {
-  return { mode: 'playit', own: '', duckdns: null, ...((server && server.connection) || {}) };
+  return { mode: 'tailscale', own: '', duckdns: null, ...((server && server.connection) || {}) };
 }
 
 // Qué se muestra cuando el server está apagado.
@@ -21,7 +21,7 @@ function idleAddress(server) {
   return null;
 }
 
-let connectionMode = 'playit';
+let connectionMode = 'tailscale';
 
 function renderConnectionModes() {
   $('conn-modes').replaceChildren(
@@ -48,9 +48,10 @@ function syncConnection() {
   $('conn-own-field').hidden = connectionMode !== 'propia';
   $('conn-probe-row').hidden = connectionMode !== 'directo';
   $('conn-tailscale-row').hidden = connectionMode !== 'tailscale' || Boolean(extra.tailscale && extra.tailscale.installed);
-  $('conn-new').hidden = connectionMode !== 'playit' || !state.tunnel.address;
+  $('conn-new').hidden = connectionMode !== 'playit' || !state.tunnel.address || !isAdmin();
   $('conn-name').hidden = connectionMode === 'propia' || connectionMode === 'tailscale';
-  $('conn-port').disabled = isActive(server);
+  // El puerto es del server (de todos): solo lo cambia un admin.
+  $('conn-port').disabled = isActive(server) || !isAdmin();
 }
 
 function openConnection() {

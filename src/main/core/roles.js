@@ -14,6 +14,8 @@ const MEMBER_CALLS = new Set([
   'server:stop',
   'server:restart',
   'servers:acceptEula',
+  // Cuánta memoria le da su propia compu al server
+  'servers:setRam',
   'handoff:computers',
   'handoff:request',
   'wake:computer',
@@ -47,6 +49,8 @@ const MEMBER_CALLS = new Set([
   'chat:list',
   'client:extras',
   'connection:probe',
+  // Cómo entran a su propia compu (cada compu guarda la suya; el puerto no)
+  'connection:set',
   'datapacks:list',
   'diagnose:run',
   'discord:botGet',
@@ -131,6 +135,8 @@ function allowed(channel, args = []) {
   if (channel === 'diagnose:fix') return Boolean(args[1]) && MEMBER_FIXES.includes(args[1].kind);
   // Preparar el Minecraft propio sí; recomendarle extras a todo el grupo, no.
   if (channel === 'client:prepare') return !(args[1] && args[1].forGroup);
+  // La forma de conexión es de cada compu; el puerto cambia el server para todos.
+  if (channel === 'connection:set') return !(args[1] && args[1].port !== undefined);
   return true;
 }
 

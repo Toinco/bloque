@@ -212,7 +212,7 @@ function maybeCheck() {
 
 // Cómo entran los amigos a este server desde esta compu (Ajustes → Conexión).
 function connectionOf(meta) {
-  return { mode: 'playit', own: '', duckdns: null, ...(meta.connection || {}) };
+  return { mode: 'tailscale', own: '', duckdns: null, ...(meta.connection || {}) };
 }
 
 async function startTunnel(meta, sharedSecret) {
@@ -736,6 +736,8 @@ function registerIpc() {
     return { ...(await store.get(meta.id)), warnings };
   });
   handle('servers:update', (id, patch) => mutate(id, () => store.update(id, patch)));
+  // La memoria es de cada compu (no se comparte con el grupo).
+  handle('servers:setRam', (id, ramMb) => store.update(id, { ramMb: Number(ramMb) }));
   handle('servers:acceptEula', (id) => store.acceptEula(id));
   handle('servers:delete', async (id) => {
     requireStopped(id, 'borrarlo');

@@ -152,6 +152,7 @@ const CALLS = [
   'servers:setFlags',
   'servers:testDiscord',
   'servers:update',
+  'servers:setRam',
   'settings:get',
   'settings:set',
   'shared:join',

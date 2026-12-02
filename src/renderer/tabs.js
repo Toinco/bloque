@@ -1185,6 +1185,15 @@ function renderShareCard(server) {
 async function saveSettings() {
   const server = selected();
   if (!server) return;
+  // Un miembro solo elige cuánta memoria le da en su compu.
+  if (!isAdmin()) {
+    const updated = await run(() => api.call('servers:setRam', server.id, Number($('set-ram').value)));
+    if (!updated) return;
+    await reloadServers();
+    render();
+    $('settings-saved').textContent = isActive(server) ? 'Guardado. Se aplica cuando lo reinicies.' : 'Guardado.';
+    return;
+  }
   const patch = {
     name: $('set-name').value,
     ramMb: Number($('set-ram').value),

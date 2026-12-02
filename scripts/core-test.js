@@ -796,11 +796,13 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     for (const c of ['server:start', 'server:stop', 'group:photos', 'group:openPhoto', 'group:vote', 'chat:send', 'shared:joinByCode']) assert.ok(roles.allowed(c), c);
     // Nada que suene a cambiar el server puede colarse en la lista.
     const verbs = /:(set(?!tings)|create|delete|remove|install|update|restore|command|ban|mute|kick|warn|unban|unmute|switch|import|add|save(?!s)|apply|rename|clean|change|share|invite)/;
-    const fine = new Set(['group:setPhotosPrivate', 'mc:update', 'update:install', 'settings:set', 'wake:set', 'web:set', 'marks:importPhotos', 'marks:remove', 'marks:save', 'photoGroups:create', 'photoGroups:rename', 'photoGroups:set']);
+    const fine = new Set(['group:setPhotosPrivate', 'mc:update', 'update:install', 'settings:set', 'wake:set', 'web:set', 'connection:set', 'servers:setRam', 'marks:importPhotos', 'marks:remove', 'marks:save', 'photoGroups:create', 'photoGroups:rename', 'photoGroups:set']);
     for (const c of roles.MEMBER_CALLS) assert.ok(!verbs.test(c) || fine.has(c), `${c} no debería estar permitido`);
     for (const c of ['server:command', 'invites:setAdmin', 'group:addPhotos', 'photoGroups:remove', 'canal:nuevo']) assert.throws(() => roles.requireAllowed(c, [], false), /Solo un admin/);
     assert.ok(roles.allowed('client:prepare', ['x', { sodium: true }]));
     assert.ok(!roles.allowed('client:prepare', ['x', { forGroup: true }]));
+    assert.ok(roles.allowed('connection:set', ['x', { mode: 'tailscale' }]));
+    assert.ok(!roles.allowed('connection:set', ['x', { mode: 'tailscale', port: 25570 }]));
     assert.ok(roles.allowed('diagnose:fix', ['x', { kind: 'retry-tunnel' }]));
     assert.ok(!roles.allowed('diagnose:fix', ['x', { kind: 'command', command: 'op yo' }]));
     roles.requireAllowed('server:command', [], true);
