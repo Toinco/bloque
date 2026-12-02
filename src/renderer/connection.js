@@ -55,6 +55,8 @@ function syncConnection() {
   const group = groupTunnel(server);
   $('conn-group').hidden = !group;
   $('conn-modes').hidden = group;
+  $('conn-unshare-tunnel').hidden = !group || !isAdmin();
+  $('conn-unshare-note').hidden = !group || isAdmin();
   // Server compartido sin túnel del grupo: cada uno da su propia dirección.
   $('conn-share-tunnel-row').hidden = group || !(server && server.shared) || !isAdmin();
   $('conn-own-field').hidden = group || connectionMode !== 'propia';
@@ -114,6 +116,19 @@ async function shareTunnel() {
   closeModal('modal-connection');
   render();
   toast('Listo: ahora el server tiene una sola dirección para todos.');
+}
+
+async function unshareTunnel() {
+  const server = selected();
+  closeModal('modal-connection');
+  const ok = await confirmDialog({ title: 'Sacar el túnel del grupo', text: 'Cada compu vuelve a dar su propia dirección según lo que elija acá (Tailscale, playit, directo…). La dirección del túnel deja de andar para este server hasta que lo vuelvas a activar.', okLabel: 'Sacar el túnel del grupo', tone: 'red' });
+  if (!ok) return openConnection();
+  const status = await run(() => api.call('shared:unshareTunnel', server.id));
+  if (!status) return;
+  state.shared[server.id] = status;
+  render();
+  openConnection();
+  toast('Listo: elegí cómo entran tus amigos (por ejemplo Tailscale) y guardá.');
 }
 
 async function probeDirect() {
@@ -205,6 +220,7 @@ function bindConnection() {
   $('conn-new').addEventListener('click', newPlayitAddress);
   $('conn-probe').addEventListener('click', probeDirect);
   $('conn-share-tunnel').addEventListener('click', shareTunnel);
+  $('conn-unshare-tunnel').addEventListener('click', unshareTunnel);
   $('conn-tailscale').addEventListener('click', () => run(() => api.call('tailscale:download')));
   $('tailscale-invite').addEventListener('click', () => run(() => api.call('open:external', 'tailscaleShare')));
   $('conn-duck').addEventListener('click', () => run(() => api.call('open:external', 'duckdns')));

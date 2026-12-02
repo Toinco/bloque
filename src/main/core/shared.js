@@ -831,6 +831,14 @@ class Shared {
     await this.setInfo(meta, { address: null, bedrockAddress: null });
   }
 
+  // Saca el túnel del grupo: cada compu vuelve a usar su propia conexión
+  // (Tailscale, directo…). Se escribe vacío en vez de borrarlo para que el
+  // cambio llegue a todos por la misma sincronización que el resto.
+  async clearTunnel(meta) {
+    await writeJson(path.join(meta.shared.folder, TUNNEL_FILE), { secret: null });
+    await this.setInfo(meta, { address: null, bedrockAddress: null });
+  }
+
   async setAddress(meta, address, bedrockAddress) {
     const patch = { address };
     if (bedrockAddress !== undefined) patch.bedrockAddress = bedrockAddress;

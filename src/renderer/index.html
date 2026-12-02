@@ -1400,7 +1400,11 @@
     <div id="modal-connection" class="modal" hidden>
       <div class="dialog" role="dialog" aria-modal="true" aria-labelledby="conn-title">
         <h2 id="conn-title" class="pixel-title">Cómo entran tus amigos</h2>
-        <p id="conn-group" class="panel muted" hidden>Este server usa el <strong>túnel del grupo</strong>: lo prenda quien lo prenda, se entra siempre por la misma dirección.</p>
+        <div id="conn-group" class="panel" hidden>
+          <p class="muted">Este server usa el <strong>túnel del grupo</strong> (playit): lo prenda quien lo prenda, se entra siempre por la misma dirección. Mientras esté activo, manda sobre Tailscale y las otras opciones.</p>
+          <button id="conn-unshare-tunnel" class="btn self-start">Dejar de usar el túnel del grupo</button>
+          <p id="conn-unshare-note" class="muted small" hidden>Solo un admin del server lo puede sacar.</p>
+        </div>
         <div id="conn-modes" class="panel"></div>
         <div id="conn-share-tunnel-row" class="panel" hidden>
           <p class="muted small">Ahora cada compu que lo prende da su propia dirección. Con un túnel de playit para el grupo, es siempre la misma.</p>

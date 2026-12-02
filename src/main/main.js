@@ -1246,6 +1246,19 @@ function registerIpc() {
     pollShared().catch(() => {});
     return shared.status(meta);
   });
+  // Vuelve atrás: el grupo deja de tener túnel y cada uno usa lo que eligió en
+  // "Cómo entran tus amigos" (Tailscale por defecto).
+  handle('shared:unshareTunnel', async (id) => {
+    const meta = await store.get(id);
+    if (!meta.shared) throw new Error('Este server no es compartido.');
+    await shared.clearTunnel(meta);
+    if (isRunning(id)) {
+      await tunnel.stop();
+      startTunnel(meta, null);
+    }
+    pollShared().catch(() => {});
+    return shared.status(meta);
+  });
   handle('shared:join', async () => {
     const folder = await pickFolder('Elegí la carpeta del server que te compartieron');
     if (!folder) return null;

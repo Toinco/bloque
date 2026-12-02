@@ -168,6 +168,7 @@ const CALLS = [
   'shared:shareDirect',
   'shared:shareTunnel',
   'shared:status',
+  'shared:unshareTunnel',
   'shared:statuses',
   'shared:versions',
   'spark:profile',
