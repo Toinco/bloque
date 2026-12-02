@@ -798,7 +798,10 @@ async function removeMod(item) {
   if (!server || mods.busy) return;
   mods.busy = true;
   renderMods();
-  if (mods.kind === 'addon') await run(() => sharedCall(server, 'addons:remove', server.id, item.file));
+  if (mods.kind === 'addon' && (await run(() => sharedCall(server, 'addons:remove', server.id, item.file)))) {
+    // El server tiene cargado lo que ya estaba al prenderse.
+    toast(isActive(server) ? `${item.title} quitado. Reiniciá el server para que deje de usarse.` : `${item.title} quitado.`);
+  }
   if (mods.kind === 'datapack') await run(() => sharedCall(server, 'datapacks:remove', server.id, item.file));
   if (mods.kind === 'resourcepack') {
     const result = await run(() => sharedCall(server, 'resourcepack:change', server.id, { remove: item.file }));

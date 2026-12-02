@@ -216,7 +216,7 @@ async function updateAll(serverDir, meta, mcVersion = meta.mcVersion) {
     }
     await downloadFile(file.url, path.join(serverDir, t.dir, file.filename), { sha1: file.hashes.sha1 });
     if (oldFile && oldFile !== file.filename) await fs.promises.rm(path.join(serverDir, t.dir, oldFile), { force: true });
-    addons[project] = { file: file.filename, title: addonTitle(project, info) };
+    addons[project] = { ...(info && typeof info === 'object' ? info : {}), file: file.filename, title: addonTitle(project, info) };
     updated.push(addonTitle(project, info));
   }
   return { addons, updated, current, missing };

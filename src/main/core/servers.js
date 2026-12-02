@@ -505,18 +505,47 @@ class ServerStore {
 
   async installAddon(id, project, title) {
     const meta = await this.get(id);
-    const [file] = await installProject(this.dir(id), meta, project);
+    // Las dependencias que ya estaban (puestas a mano o por otro) no son de
+    // este: al sacarlo no se tocan.
+    const before = new Set((await listInstalled(this.dir(id), meta)).map((m) => m.file));
+    const [file, ...deps] = await installProject(this.dir(id), meta, project);
+    const uniqueDeps = [...new Set(deps)].filter((d) => d !== file);
+    const ownDeps = uniqueDeps.filter((d) => !before.has(d));
     // Mientras bajaba se pudo haber instalado otro: se suma a lo que haya ahora.
     return this.change(id, (m) => {
-      m.addons = { ...m.addons, [project]: { file, title: title || null } };
+      m.addons = { ...m.addons, [project]: { file, title: title || null, deps: uniqueDeps, ownDeps } };
     });
   }
 
+  // Saca el archivo y las dependencias que se bajaron con él y ya no usa
+  // ningún otro (si no, quedaban en la carpeta y el server las seguía cargando).
   async removeAddon(id, file) {
     const meta = await this.get(id);
-    await removeFile(this.dir(id), meta, file);
+    const entries = Object.entries(meta.addons || {});
+    const removed = entries.filter(([, info]) => addonFile(info) === file).map(([, info]) => info);
+    const rest = entries.filter(([, info]) => addonFile(info) !== file).map(([, info]) => info);
+    const stillUsed = new Set(rest.flatMap((info) => [addonFile(info), ...((info && info.deps) || [])]));
+    const owned = [...new Set(removed.flatMap((info) => (info && info.ownDeps) || []))].filter((d) => d !== file);
+    const orphans = owned.filter((d) => !stillUsed.has(d));
+    // Las que sigue usando otro pasan a ser de ese: se borran cuando se saque.
+    const handed = new Set(owned.filter((d) => stillUsed.has(d)));
+    try {
+      await removeFile(this.dir(id), meta, file);
+      for (const dep of orphans) await removeFile(this.dir(id), meta, dep).catch(() => {});
+    } catch (err) {
+      if (['EBUSY', 'EPERM', 'EACCES'].includes(err.code)) throw new Error('El server lo está usando: apagalo y probá de nuevo.');
+      throw err;
+    }
     return this.change(id, (m) => {
-      m.addons = Object.fromEntries(Object.entries(m.addons || {}).filter(([, info]) => addonFile(info) !== file));
+      const gone = new Set([file, ...orphans]);
+      m.addons = Object.fromEntries(
+        Object.entries(m.addons || {})
+          .filter(([, info]) => !gone.has(addonFile(info)))
+          .map(([project, info]) => {
+            const take = info && typeof info === 'object' ? (info.deps || []).filter((d) => handed.has(d)) : [];
+            return [project, take.length ? { ...info, ownDeps: [...new Set([...(info.ownDeps || []), ...take])] } : info];
+          }),
+      );
     });
   }
 
