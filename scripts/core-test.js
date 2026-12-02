@@ -839,6 +839,30 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     assert.equal(new Set(revs).size, revs.length);
   });
 
+  await test('Compartido: una compu con copia vieja no vuelve a cerrar el Nether que otro abrió', async () => {
+    const { a, b, world, play } = await pair('dims');
+    // Los dos arrancan con el Nether y el End cerrados.
+    await a.store.setFlags(a.id, { closedDims: { nether: true, end: true } });
+    play(a, 2000, 'ana cerró');
+    await a.s.push(await a.store.get(a.id));
+    await b.s.pull(await b.store.get(b.id));
+    // Ana abre el Nether y guarda.
+    await a.store.setFlags(a.id, { closedDims: { nether: false, end: true } });
+    await a.s.push(await a.store.get(a.id));
+    // Beto, sin haber recibido eso, juega más tiempo y guarda: gana su mundo…
+    play(b, 90000, 'beto jugó mucho');
+    await b.s.push(await b.store.get(b.id));
+    await a.s.pull(await a.store.get(a.id));
+    assert.equal(world(a), 'beto jugó mucho');
+    // …pero el Nether sigue abierto, en las dos compus.
+    for (const who of [a, b]) assert.deepEqual((await who.store.get(who.id)).closedDims, { nether: false, end: true });
+    // Y lo que cambió Beto sin que Ana lo tocara también se respeta.
+    await b.store.setFlags(b.id, { closedDims: { nether: false, end: false } });
+    await b.s.push(await b.store.get(b.id));
+    await a.s.pull(await a.store.get(a.id));
+    assert.deepEqual((await a.store.get(a.id)).closedDims, { nether: false, end: false });
+  });
+
   await test('Compartido: si la compu que tiene lo último no está, se prende igual sin perder nada', async () => {
     const { folder, a, b, world, play } = await pair('apagada');
     // Beto juega y guarda, pero su compu se apaga antes de pasar el mundo:
@@ -949,12 +973,62 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     roles.requireAllowed('server:command', [], true);
   });
 
+  await test('Roles: un admin maneja los invitados desde su compu igual que el dueño', async () => {
+    const { Invites } = core('invites');
+    const { GithubAccess, codeHash } = core('github');
+    let data = { invitados: [{ nombre: 'Dueño', hash: codeHash('BLOQ-AAAA-AAAA'), admin: true }] };
+    const remote = (inv) => {
+      inv.read = async () => ({ sha: '1', data: JSON.parse(JSON.stringify(data)) });
+      inv.write = async (file) => ((data = JSON.parse(JSON.stringify(file.data))), file);
+    };
+    // La compu del dueño (con gh) invita a "Yo 2" y lo hace admin.
+    const owner = new Invites({ dir: path.join(tmp, 'inv-dueño') });
+    owner.access = async () => ({ token: 'token-del-dueño', secret: owner.localSecret() });
+    remote(owner);
+    const { code } = await owner.add('Yo 2');
+    assert.equal(data.invitados[1].llave, undefined);
+    await owner.setAdmin('Yo 2', true);
+    assert.ok(data.invitados[1].llave && data.invitados[1].codigo);
+    assert.ok(!JSON.stringify(data).includes('token-del-dueño') && !JSON.stringify(data).includes(code));
+    // En otra compu, "Yo 2" entra con su código y abre la llave.
+    const dir = path.join(tmp, 'inv-yo2');
+    fs.mkdirSync(dir, { recursive: true });
+    const gh = new GithubAccess({ dataDir: dir });
+    gh.configured = () => true;
+    gh.invited = async () => data.invitados;
+    assert.equal((await gh.check({ code })).admin, true);
+    const key = await gh.adminKey();
+    assert.equal(key.token, 'token-del-dueño');
+    // Sin gh, esa compu usa la llave: ve los códigos e invita como el dueño.
+    const mine = new Invites({ dir, github: gh });
+    mine.ghCanPush = async () => false;
+    mine.canPush = async (token) => token === 'token-del-dueño';
+    remote(mine);
+    const list = await mine.list();
+    assert.deepEqual(list.map((i) => [i.nombre, i.admin, i.code]), [['Dueño', true, null], ['Yo 2', true, code]]);
+    const other = await mine.add('Amigo');
+    await mine.setAdmin('Amigo', true);
+    assert.ok(data.invitados[2].llave);
+    // El dueño ve el código de quien invitó el otro admin.
+    assert.equal((await owner.list()).find((i) => i.nombre === 'Amigo').code, other.code);
+    // Al sacarle el admin, se le saca la llave.
+    await owner.setAdmin('Amigo', false);
+    assert.equal(data.invitados[2].llave, undefined);
+    // Un admin que entró con una Bloque vieja (sin el código guardado) lo pone una vez.
+    await gh.save({ code: undefined });
+    assert.deepEqual(await gh.adminKey(), { needsCode: true });
+    await assert.rejects(gh.rememberCode('BLOQ-ZZZZ-ZZZZ'), /no es tu código/);
+    await gh.rememberCode(code.toLowerCase());
+    assert.equal((await gh.adminKey()).token, 'token-del-dueño');
+  });
+
   await test('Roles: el dueño elige admins y no se puede quedar afuera', async () => {
     const { Invites } = core('invites');
     const inv = new Invites({ dir: path.join(tmp, 'roles') });
     let data = { invitados: [{ nombre: 'Dueño', hash: 'a', admin: true }, { nombre: 'Amigo', hash: 'b' }] };
+    inv.access = async () => ({ token: 't', secret: null });
     inv.read = async () => ({ sha: '1', data: JSON.parse(JSON.stringify(data)) });
-    inv.write = async (file) => (data = file.data);
+    inv.write = async (file) => ((data = file.data), file);
     await inv.setAdmin('amigo', true);
     assert.deepEqual((await inv.list()).map((i) => [i.admin, i.owner]), [[true, true], [true, false]]);
     await assert.rejects(inv.setAdmin('Dueño', false), /dueño/);

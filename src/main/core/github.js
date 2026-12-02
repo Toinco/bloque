@@ -38,6 +38,38 @@ function newCode() {
   return normalizeCode(out);
 }
 
+// ---------- Cajas cifradas ----------
+//
+// Los admins que no están en la compu del dueño reciben, dentro de acceso.json,
+// el permiso para cambiar los invitados. Va cifrado con su propio código: el
+// resto de los invitados puede leer acceso.json, pero no abrir eso.
+
+const SCRYPT = { N: 1 << 15, r: 8, p: 1, maxmem: 64 * 1024 * 1024 };
+
+// key: el código de alguien (string) o una clave al azar (Buffer de 32 bytes).
+function boxKey(key, salt) {
+  return Buffer.isBuffer(key) ? crypto.createHash('sha256').update(Buffer.concat([key, salt])).digest() : crypto.scryptSync(`bloque:${normalizeCode(key)}`, salt, 32, SCRYPT);
+}
+
+function seal(value, key) {
+  const salt = crypto.randomBytes(16);
+  const iv = crypto.randomBytes(12);
+  const cipher = crypto.createCipheriv('aes-256-gcm', boxKey(key, salt), iv);
+  const data = Buffer.concat([cipher.update(JSON.stringify(value), 'utf8'), cipher.final()]);
+  return { sal: salt.toString('base64'), iv: iv.toString('base64'), tag: cipher.getAuthTag().toString('base64'), datos: data.toString('base64') };
+}
+
+// Devuelve lo que había adentro, o null si la clave no es la correcta.
+function unseal(box, key) {
+  try {
+    const decipher = crypto.createDecipheriv('aes-256-gcm', boxKey(key, Buffer.from(box.sal, 'base64')), Buffer.from(box.iv, 'base64'));
+    decipher.setAuthTag(Buffer.from(box.tag, 'base64'));
+    return JSON.parse(Buffer.concat([decipher.update(Buffer.from(box.datos, 'base64')), decipher.final()]).toString('utf8'));
+  } catch {
+    return null;
+  }
+}
+
 const b64url = (buf) => Buffer.from(buf).toString('base64').replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
 
 class GithubAccess {
@@ -116,7 +148,8 @@ class GithubAccess {
         return { ok: false, reason: code ? 'wrong' : 'denied' };
       }
       const admin = found.admin === true;
-      await this.save({ hash, name: found.nombre, admin, verifiedAt: Date.now() });
+      // El código queda en esta compu: con él se abre el permiso de admin (ver seal).
+      await this.save({ hash, ...(code ? { code: normalizeCode(code) } : {}), name: found.nombre, admin, verifiedAt: Date.now() });
       return { ok: true, name: found.nombre, admin };
     } catch {
       // Sin internet (o GitHub caído): vale la última verificación reciente.
@@ -126,6 +159,26 @@ class GithubAccess {
       // Con la app ya abierta, quedarse sin internet no le saca el rol a nadie.
       return { ok: false, reason: 'offline', admin: !code && admin };
     }
+  }
+
+  // El permiso para cambiar los invitados que el dueño le dejó a este admin:
+  // { token, secreto }, o null. needsCode: lo tiene, pero esta compu no guardó
+  // el código (entró con una versión anterior de Bloque).
+  async adminKey() {
+    if (!this.configured()) return null;
+    const data = await this.load();
+    if (!data.hash) return null;
+    const me = (await this.invited()).find((i) => i.hash === data.hash);
+    if (!me || me.admin !== true || !me.llave) return null;
+    if (!data.code) return { needsCode: true };
+    return unseal(me.llave, data.code);
+  }
+
+  // Guarda el código de este admin si es el suyo.
+  async rememberCode(code) {
+    const data = await this.load();
+    if (!data.hash || codeHash(code) !== data.hash) throw new Error('Ese no es tu código de invitación.');
+    await this.save({ code: normalizeCode(code) });
   }
 
   async forget() {
@@ -168,4 +221,4 @@ class GithubAccess {
   }
 }
 
-module.exports = { GithubAccess, normalizeCode, codeHash, newCode, OFFLINE_GRACE_MS };
+module.exports = { GithubAccess, normalizeCode, codeHash, newCode, seal, unseal, OFFLINE_GRACE_MS };

@@ -1333,11 +1333,21 @@ function registerIpc() {
 
   handle('update:state', () => updater.available);
 
-  // Invitados: solo en la compu del dueño (la que tiene permiso en GitHub).
-  const invites = new Invites();
+  // Invitados: en la compu del dueño (permiso en GitHub) y en la de cada admin
+  // (con la llave que le deja el dueño, ver invites.js).
+  const invites = new Invites({ github });
   handle('invites:state', async () => {
-    if (!(await invites.isAdmin())) return { admin: false, list: [] };
+    if (!isAdmin()) return { admin: false, list: [] };
+    const acc = await invites.access().catch(() => null);
+    if (acc && acc.needsCode) return { admin: false, needsCode: true, list: [] };
+    if (!acc || !acc.token) return { admin: false, list: [] };
     return { admin: true, list: await invites.list() };
+  });
+  // Un admin que entró con una versión anterior de Bloque pone su código una vez.
+  handle('invites:unlock', async (code) => {
+    await github.rememberCode(String(code || ''));
+    await invites.access({ fresh: true });
+    return true;
   });
   handle('role:get', () => ({ admin: isAdmin() }));
   handle('invites:add', (name) => invites.add(name));

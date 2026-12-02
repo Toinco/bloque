@@ -208,16 +208,19 @@ function openAppSettings() {
   openModal('modal-app');
 }
 
-// ---------- Invitados (solo en la compu del dueño) ----------
+// ---------- Invitados (los admins, desde cualquier compu) ----------
 
 const inviteMessage = (code) => `Te paso Bloque. Instalala, abrila y poné este código (una sola vez): ${code}`;
 
 async function loadInvites() {
   const st = await api.call('invites:state').catch(() => ({ admin: false, list: [] }));
-  $('invites-card').hidden = !st.admin || !isAdmin();
+  $('invites-card').hidden = !(st.admin || st.needsCode) || !isAdmin();
   if ($('invites-card').hidden) return;
+  $('invite-unlock').hidden = !st.needsCode;
+  $('invite-add-row').hidden = Boolean(st.needsCode);
   const box = $('invite-list');
   box.replaceChildren();
+  if (st.needsCode) return;
   if (!st.list.length) {
     const p = document.createElement('p');
     p.className = 'muted small';
@@ -258,7 +261,7 @@ async function loadInvites() {
         const ok = await confirmDialog(
           inv.admin
             ? { title: `Sacarle el admin a ${inv.nombre}`, text: `${inv.nombre} va a poder prender el server, ver todo, hablar por el chat y votar, pero no cambiar nada.`, okLabel: 'Sacar admin' }
-            : { title: `Hacer admin a ${inv.nombre}`, text: `${inv.nombre} va a poder cambiar todo: mundos, mods, jugadores, backups y ajustes. Elegir admins e invitar lo seguís haciendo solo vos.`, okLabel: 'Hacer admin', tone: 'green' },
+            : { title: `Hacer admin a ${inv.nombre}`, text: `${inv.nombre} va a poder cambiar todo: mundos, mods, jugadores, backups y ajustes. Igual que vos: también va a poder invitar, quitar y elegir admins.`, okLabel: 'Hacer admin', tone: 'green' },
         );
         if (!ok) return;
         const result = await withBusy('Guardando…', () => api.call('invites:setAdmin', inv.nombre, !inv.admin));
@@ -284,6 +287,15 @@ async function loadInvites() {
     });
     row.append(remove);
   }
+}
+
+async function unlockInvites() {
+  const code = $('invite-unlock-code').value.trim();
+  if (!code) return $('invite-unlock-code').focus();
+  if ((await withBusy('Revisando…', () => api.call('invites:unlock', code))) === undefined) return;
+  $('invite-unlock-code').value = '';
+  toast('Listo: desde esta compu ya podés invitar y elegir admins.');
+  loadInvites();
 }
 
 async function addInvite() {
@@ -706,6 +718,8 @@ function bindModalEvents() {
   $('findings-close').addEventListener('click', () => closeModal('modal-findings'));
   $('explain-close').addEventListener('click', () => closeModal('modal-explain'));
   $('invite-add').addEventListener('click', addInvite);
+  $('invite-unlock-ok').addEventListener('click', unlockInvites);
+  $('invite-unlock-code').addEventListener('keydown', (e) => e.key === 'Enter' && unlockInvites());
   $('invite-name').addEventListener('keydown', (e) => e.key === 'Enter' && addInvite());
   $('update-install').addEventListener('click', async () => {
     const ok = await confirmDialog({

@@ -39,6 +39,7 @@ const CALLS = [
   'invites:remove',
   'invites:setAdmin',
   'invites:state',
+  'invites:unlock',
   'datapacks:install',
   'datapacks:list',
   'datapacks:remove',

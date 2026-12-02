@@ -1083,8 +1083,15 @@
         </div>
         <div id="invites-card" class="card panel" hidden>
           <strong>Invitados</strong>
-          <p class="muted small">Solo pueden abrir Bloque las personas que invitás. Escribí su nombre, tocá Invitar y mandale el código junto con la app: lo pone una sola vez al abrir Bloque. Si quitás a alguien, su Bloque se bloquea. Los admins pueden cambiar todo; los demás prenden el server, ven todo, hablan por el chat y votan. (Esto solo aparece en tu compu.)</p>
-          <div class="row">
+          <p class="muted small">Solo pueden abrir Bloque las personas que invitás. Escribí su nombre, tocá Invitar y mandale el código junto con la app: lo pone una sola vez al abrir Bloque. Si quitás a alguien, su Bloque se bloquea. Los admins pueden cambiar todo, igual que vos (también invitar y elegir admins); los demás prenden el server, ven todo, hablan por el chat y votan. (Esto solo lo ven los admins.)</p>
+          <div id="invite-unlock" hidden>
+            <p class="muted small">Para invitar y elegir admins desde esta compu, poné tu código de invitación (el que pusiste al abrir Bloque por primera vez). Es una sola vez.</p>
+            <div class="row">
+              <input id="invite-unlock-code" type="text" spellcheck="false" maxlength="20" placeholder="BLOQ-XXXX-XXXX" class="grow" />
+              <button id="invite-unlock-ok" class="btn">Listo</button>
+            </div>
+          </div>
+          <div id="invite-add-row" class="row">
             <input id="invite-name" type="text" spellcheck="false" maxlength="40" placeholder="Nombre de tu amigo" class="grow" />
             <button id="invite-add" class="btn">Invitar</button>
           </div>
