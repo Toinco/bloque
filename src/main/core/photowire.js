@@ -152,4 +152,4 @@ class PhotoListener extends EventEmitter {
   }
 }
 
-module.exports = { channel, seal, open, send, recall, PhotoListener };
+module.exports = { channel, seal, open, send, recall, request, PhotoListener };

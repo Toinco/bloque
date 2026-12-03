@@ -1,3 +1,4 @@
+const crypto = require('crypto');
 const os = require('os');
 const path = require('path');
 const fs = require('fs');
@@ -39,6 +40,7 @@ const ddns = require('./core/ddns');
 const voice = require('./core/voice');
 const roles = require('./core/roles');
 const { DirectLink, privateIp, publicIp } = require('./core/direct');
+const chatwire = require('./core/chatwire');
 
 app.setName('Bloque');
 // Para probar sin tocar los servers de verdad: BLOQUE_DATA_DIR=/otra/carpeta npm start
@@ -670,12 +672,116 @@ function sayToAll(meta, text) {
   runner.sendCommand(modern ? `tellraw @a ${json}` : `say ${text}`, { echo: false });
 }
 
-function pushChat(id, entry) {
+function pushChat(id, entry, { relay = true } = {}) {
   const list = chats.get(id) || [];
   list.push(entry);
   if (list.length > MAX_CHAT) list.shift();
   chats.set(id, list);
   send('chat:message', { serverId: id, ...entry });
+  if (relay && isRunning(id)) relayChat(id, entry);
+}
+
+// ---------- Chat entre los Bloque del grupo ----------
+// Solo la compu que tiene el server prendido puede escribir en el juego. Las
+// demás le mandan lo que escriben por chatwire, y ella les devuelve el chat.
+
+const chatListeners = new Map(); // id del server → { sharedId, listener }
+const chatOutbox = new Map(); // id del server → { entries, timer }
+const chatSeen = new Map(); // id del server → claves de lo que ya se mostró
+const saysDone = new Set();
+const saysWaiting = new Map(); // id del mensaje → resolve
+
+const chatKey = (e) => `${e.system || ''}|${e.name || ''}|${e.text || ''}|${e.at}`;
+
+function relayChat(id, entry) {
+  const wire = chatListeners.get(id);
+  if (!wire) return;
+  const box = chatOutbox.get(id) || { entries: [], timer: null };
+  box.entries.push(entry);
+  chatOutbox.set(id, box);
+  // Se juntan los de un segundo y medio en un solo envío: ntfy tiene un límite por día.
+  if (box.timer) return;
+  box.timer = setTimeout(async () => {
+    chatOutbox.delete(id);
+    const me = await shared.me();
+    chatwire.send(wire.sharedId, { t: 'log', from: me.id, entries: box.entries.slice(-40) }).catch((err) => applog.log('chat', err.message));
+  }, 1500);
+}
+
+function refreshChatListeners(sharedServers) {
+  const wanted = new Map(sharedServers.filter((m) => m.shared.sharedId).map((m) => [m.id, m.shared.sharedId]));
+  for (const [id, wire] of chatListeners) {
+    if (wanted.get(id) === wire.sharedId) continue;
+    wire.listener.stop();
+    chatListeners.delete(id);
+  }
+  for (const [id, sharedId] of wanted) {
+    if (chatListeners.has(id)) continue;
+    const listener = new chatwire.ChatListener(sharedId);
+    listener.on('message', (msg) => onWireChat(id, msg).catch((err) => applog.log('chat', err.message)));
+    listener.start();
+    chatListeners.set(id, { sharedId, listener });
+  }
+}
+
+async function onWireChat(id, msg) {
+  const me = await shared.me();
+  if (msg.from === me.id) return;
+  if (msg.t === 'say') {
+    // Uno viejo (de antes de abrir Bloque) ya no se pone en el juego.
+    if (msg.old || saysDone.has(msg.id) || !isRunning(id) || runner.state().status !== 'running') return;
+    saysDone.add(msg.id);
+    const meta = await store.get(id);
+    await deliverSay(meta, msg.name, msg.text, msg.id);
+    return;
+  }
+  if (msg.t === 'log') {
+    if (isRunning(id)) return;
+    const seen = chatSeen.get(id) || new Set((chats.get(id) || []).map(chatKey));
+    chatSeen.set(id, seen);
+    for (const entry of msg.entries) {
+      if (entry.sayId && saysWaiting.has(entry.sayId)) saysWaiting.get(entry.sayId)();
+      const key = chatKey(entry);
+      if (seen.has(key)) continue;
+      seen.add(key);
+      if (seen.size > 2000) chatSeen.set(id, new Set([...seen].slice(-1000)));
+      pushChat(id, entry, { relay: false });
+    }
+  }
+}
+
+// Pone en el juego un mensaje escrito en Bloque (en esta compu o en la de un amigo).
+async function deliverSay(meta, name, text, sayId) {
+  const filtered = features.filterOut(meta, text);
+  const modern = !meta.releaseTime || Date.parse(meta.releaseTime) >= Date.parse('2014-09-02');
+  if (modern) {
+    runner.sendCommand(`tellraw @a ${JSON.stringify([{ text: `<${name}> `, color: 'aqua' }, { text: filtered, color: 'white' }])}`, { echo: false });
+  } else {
+    runner.sendCommand(`say <${name}> ${filtered}`, { echo: false });
+  }
+  pushChat(meta.id, { name, text: filtered, at: new Date().toISOString(), fromApp: true, ...(sayId ? { sayId } : {}) });
+  const bot = features && features.botSay;
+  if (bot) bot(meta, `**${name}** (desde Bloque): ${filtered}`);
+}
+
+// Desde la compu de un amigo: se lo manda a la que lo tiene prendido y espera
+// a que vuelva en el chat.
+async function sayRemote(meta, host, name, text) {
+  const wire = chatListeners.get(meta.id);
+  if (!wire) throw new Error('Todavía no hay conexión con el chat del grupo. Probá de nuevo en unos segundos.');
+  const me = await shared.me();
+  const id = crypto.randomUUID();
+  const arrived = new Promise((resolve) => saysWaiting.set(id, resolve));
+  try {
+    await chatwire.send(wire.sharedId, { t: 'say', id, from: me.id, name, text, at: new Date().toISOString() });
+    const ok = await Promise.race([arrived.then(() => true), new Promise((r) => setTimeout(() => r(false), 20000))]);
+    if (!ok) {
+      const who = String(host).replace(/\s*\(.*\)\s*$/, '') || 'la compu que lo tiene prendido';
+      throw new Error(`El mensaje no le llegó a ${who}. Puede que su Bloque todavía no se haya actualizado (se actualiza solo) o que no tenga internet.`);
+    }
+  } finally {
+    saysWaiting.delete(id);
+  }
 }
 
 // ---------- Servers compartidos: quién lo prendió, quién entró ----------
@@ -740,6 +846,7 @@ async function pollShared() {
   }
   sharedStatuses = next;
   send('shared:statuses', next);
+  refreshChatListeners(sharedServers);
   updateTray();
   return folders;
 }
@@ -1172,23 +1279,20 @@ function registerIpc() {
 
   // Chat
   handle('chat:list', (id) => chats.get(id) || []);
-  handle('chat:send', async (text) => {
-    const { serverId, status } = runner.state();
-    if (!serverId || status !== 'running') throw new Error('El server tiene que estar prendido para escribir en el chat.');
+  handle('chat:send', async (text, id) => {
     const clean = String(text || '').replace(/[\r\n]+/g, ' ').trim().slice(0, 240);
     if (!clean) return;
-    const meta = await store.get(serverId);
+    const { serverId, status } = runner.state();
+    const target = id || serverId;
     const name = await myShortName();
-    const filtered = features.filterOut(meta, clean);
-    const modern = !meta.releaseTime || Date.parse(meta.releaseTime) >= Date.parse('2014-09-02');
-    if (modern) {
-      runner.sendCommand(`tellraw @a ${JSON.stringify([{ text: `<${name}> `, color: 'aqua' }, { text: filtered, color: 'white' }])}`, { echo: false });
-    } else {
-      runner.sendCommand(`say <${name}> ${filtered}`, { echo: false });
+    if (target && target === serverId && status === 'running') {
+      await deliverSay(await store.get(serverId), name, clean);
+      return;
     }
-    pushChat(serverId, { name, text: filtered, at: new Date().toISOString(), fromApp: true });
-    const bot = features && meta && features.botSay;
-    if (bot) bot(meta, `**${name}** (desde Bloque): ${filtered}`);
+    const meta = target ? await store.get(target).catch(() => null) : null;
+    const other = meta && meta.shared && sharedStatuses[meta.id];
+    if (other && other.host && !other.hostIsMe) return sayRemote(meta, other.host, name, clean);
+    throw new Error('El server tiene que estar prendido para escribir en el chat.');
   });
 
   // Rendimiento

@@ -299,9 +299,9 @@ class ServerRunner extends EventEmitter {
     }
     // Velocity (la red de servers) avisa distinto cuando alguien entra o sale.
     // Desde el principio de la línea: escribir "]: Fulano joined the game" en el
-    // chat no puede hacer aparecer a nadie.
-    const joined = /^(?:\[[^\]]*\] ?)+:? ([^\s<>[\]]+) joined the game$/.exec(text) || /\[connected player\] ([^\s(]+) \([^)]*\) has connected/.exec(text);
-    const left = /^(?:\[[^\]]*\] ?)+:? ([^\s<>[\]]+) left the game$/.exec(text) || /\[connected player\] ([^\s(]+) \([^)]*\) has disconnected/.exec(text);
+    // chat no puede hacer aparecer a nadie. Paper 26 les pone "System chat: " adelante.
+    const joined = /^(?:\[[^\]]*\] ?)+:? (?:System chat: )?([^\s<>[\]]+) joined the game$/.exec(text) || /\[connected player\] ([^\s(]+) \([^)]*\) has connected/.exec(text);
+    const left = /^(?:\[[^\]]*\] ?)+:? (?:System chat: )?([^\s<>[\]]+) left the game$/.exec(text) || /\[connected player\] ([^\s(]+) \([^)]*\) has disconnected/.exec(text);
     if (joined) this.players.add(joined[1]);
     else if (left) this.players.delete(left[1]);
     if (joined || left) {

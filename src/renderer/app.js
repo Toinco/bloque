@@ -200,7 +200,7 @@ function renderServer() {
   renderStats(server, { mine, status, running, elsewhere });
   renderSharedBanner(server);
   $('command-input').disabled = !mine || !on;
-  $('chat-input').disabled = !running;
+  $('chat-input').disabled = !running && !elsewhere;
   renderAddress(server, running);
   $('delete-server').disabled = isActive(server);
   $('unlink-tunnel').hidden = !state.tunnel.linked;
@@ -675,7 +675,7 @@ function renderChat() {
   const elsewhere = server && hostedElsewhere(server);
   $('chat-note').hidden = !elsewhere && isActive(server);
   $('chat-note').textContent = elsewhere
-    ? `El chat se ve en la compu que tiene prendido el server (${shortName(sharedStatus(server).host)}). Entrá al juego para hablar.`
+    ? `Lo tiene prendido ${shortName(sharedStatus(server).host)}: lo que escribas acá le llega al juego a través de su Bloque.`
     : 'Prendé el server para leer y escribir en el chat sin entrar al juego.';
   if (!state.chat.length) {
     log.replaceChildren(el('div', 'console-empty', 'Todavía no escribió nadie.'));
@@ -708,7 +708,12 @@ async function sendChat(event) {
   const text = input.value.trim();
   if (!text) return;
   input.value = '';
-  await run(() => api.call('chat:send', text));
+  // Si va por la compu de un amigo tarda un poco: si no llega, el texto vuelve a la caja.
+  const ok = await run(async () => {
+    await api.call('chat:send', text, state.selectedId);
+    return true;
+  });
+  if (!ok && !input.value) input.value = text;
 }
 
 // ---------- Pestañas ----------

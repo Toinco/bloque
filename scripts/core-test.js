@@ -1356,11 +1356,67 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     const { ServerRunner } = core('runner');
     const r = new ServerRunner({});
     r.status = 'running';
-    for (const line of ['[12:00:00 INFO]: Ana joined the game', '[12:00:00] [Server thread/INFO]: Beto joined the game', '[01Dec2026 12:00:00.000] [Server thread/INFO] [net.minecraft.server.MinecraftServer/]: Ceci joined the game', '[12:00:00 INFO]: .Dani joined the game']) r.handleLine(line, 'out');
-    for (const line of ['[12:00:00 INFO]: <Ana> ]: Falso joined the game', '[12:00:00 INFO]: * Ana ]: Falso joined the game', '[12:00:00 INFO]: [Not Secure] <Ana> x]: Falso joined the game']) r.handleLine(line, 'out');
-    assert.deepStrictEqual(r.state().players, ['.Dani', 'Ana', 'Beto', 'Ceci']);
+    for (const line of ['[12:00:00 INFO]: Ana joined the game', '[12:00:00] [Server thread/INFO]: Beto joined the game', '[01Dec2026 12:00:00.000] [Server thread/INFO] [net.minecraft.server.MinecraftServer/]: Ceci joined the game', '[12:00:00 INFO]: .Dani joined the game', '[12:44:40] [Server thread/INFO]: System chat: Eli joined the game']) r.handleLine(line, 'out');
+    for (const line of ['[12:00:00 INFO]: <Ana> ]: Falso joined the game', '[12:00:00 INFO]: * Ana ]: Falso joined the game', '[12:00:00 INFO]: [Not Secure] <Ana> x]: Falso joined the game', '[12:00:00] [Server thread/INFO]: System chat: <Ana> Falso joined the game', '[12:00:00] [Server thread/INFO]: System chat: [Bloque] Falso joined the game']) r.handleLine(line, 'out');
+    assert.deepStrictEqual(r.state().players, ['.Dani', 'Ana', 'Beto', 'Ceci', 'Eli']);
+    r.handleLine('[12:46:51] [Server thread/INFO]: System chat: Eli left the game', 'out');
+    assert.ok(!r.state().players.includes('Eli'));
     r.handleLine('[12:00:00 INFO]: Ana left the game', 'out');
     assert.ok(!r.state().players.includes('Ana'));
+  });
+
+  await test('Chat entre compus: cifrado, revisado y de ida y vuelta', async () => {
+    const chatwire = core('chatwire');
+    const http = require('http');
+    const { key } = chatwire.channel('grupo-1');
+    assert.deepStrictEqual(chatwire.unseal(key, chatwire.seal(key, { a: 1 })), { a: 1 });
+    assert.throws(() => chatwire.unseal(chatwire.channel('otro').key, chatwire.seal(key, { a: 1 })));
+    assert.strictEqual(chatwire.clean({ t: 'say', from: 'x', name: 'Ana', text: '' , id: '1' }), null);
+    assert.strictEqual(chatwire.clean({ t: 'raro', from: 'x' }), null);
+    const said = chatwire.clean({ t: 'say', id: '1', from: 'x', name: 'Ana\n§', text: 'hola\r\nque tal', at: 'cualquiera' });
+    assert.strictEqual(said.text, 'hola que tal');
+    assert.ok(!said.name.includes('\n'));
+    const log = chatwire.clean({ t: 'log', from: 'h', entries: [{ system: 'join', name: 'Beto' }, { text: 'x'.repeat(999), name: 'Ana', sayId: 's1', fromApp: 1 }, 'basura', { system: 'raro' }] });
+    assert.strictEqual(log.entries.length, 2);
+    assert.strictEqual(log.entries[1].text.length, 240);
+    assert.strictEqual(log.entries[1].sayId, 's1');
+
+    // Un ntfy de mentira en esta compu.
+    const messages = [];
+    const streams = [];
+    const fake = http.createServer((req, res) => {
+      if (req.method === 'POST') {
+        let body = '';
+        req.on('data', (c) => (body += c));
+        req.on('end', () => {
+          const event = { id: `m${messages.length}`, time: Math.floor(Date.now() / 1000), event: 'message', message: body };
+          messages.push(event);
+          for (const s of streams) s.write(`${JSON.stringify(event)}\n`);
+          res.end('{}');
+        });
+        return;
+      }
+      res.writeHead(200);
+      for (const e of messages) res.write(`${JSON.stringify(e)}\n`);
+      streams.push(res);
+    });
+    await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+    const base = `http://127.0.0.1:${fake.address().port}`;
+    await chatwire.send('grupo-1', { t: 'say', id: 'viejo', from: 'amigo', name: 'Ana', text: 'de antes', at: new Date().toISOString() }, { base });
+    // Un mensaje de antes de escuchar llega marcado como viejo.
+    messages[0].time -= 60;
+    const listener = new chatwire.ChatListener('grupo-1', { base });
+    const got = [];
+    listener.on('message', (m) => got.push(m));
+    listener.start();
+    await new Promise((r) => setTimeout(r, 300));
+    await chatwire.send('grupo-1', { t: 'say', id: 'nuevo', from: 'amigo', name: 'Ana', text: 'hola', at: new Date().toISOString() }, { base });
+    await chatwire.send('grupo-2', { t: 'say', id: 'ajeno', from: 'otro', name: 'Zed', text: 'no es de este grupo', at: new Date().toISOString() }, { base });
+    await new Promise((r) => setTimeout(r, 300));
+    listener.stop();
+    for (const s of streams) s.destroy();
+    fake.close();
+    assert.deepStrictEqual(got.map((m) => [m.id, m.old]), [['viejo', true], ['nuevo', false]]);
   });
 
   await test('Java: no usa uno más viejo que el que pide la versión', () => {
