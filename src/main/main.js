@@ -30,6 +30,9 @@ const texturepacks = require('./core/texturepacks');
 const { createFeatures } = require('./features');
 const { isProxy } = require('./core/versions');
 const applog = require('./core/applog');
+// En Windows, sin esto las notificaciones salen como "electron.app.Bloque".
+// Es el mismo identificador que usa el acceso directo del instalador.
+if (process.platform === 'win32') app.setAppUserModelId('app.bloque.server');
 const { Awake } = require('./core/awake');
 const { P2P, parseCode } = require('./core/p2p');
 const ddns = require('./core/ddns');
@@ -523,10 +526,36 @@ async function trackDelivery(meta) {
   undelivered.set(meta.id, entry);
   // Si alguien conectado lo está bajando, no hace falta asustar: se avisa cuando termine.
   if (!result.peers.length) {
-    notify('Dejá Bloque abierto', `Ninguna otra compu del grupo está conectada, así que el mundo de ${meta.name} quedó solo en la tuya. Si cerrás Bloque o apagás la compu antes de que alguien lo abra, los demás van a prender la versión anterior.`);
+    const why = deliveryProblem(result);
+    applog.log('directo', `El mundo de ${meta.name} no le llegó a nadie: ${why.log}`);
+    notify(why.title, `El mundo de ${meta.name} quedó solo en tu compu. ${why.body} Si la cerrás antes de que le llegue a alguien, los demás van a prender la versión anterior.`);
   }
   send('shared:delivery', deliveryState());
   return result;
+}
+
+// Por qué no se conectó nadie: no siempre es que los demás tengan Bloque
+// cerrado. Si el modo directo de esta compu no anda, el aviso tiene que decirlo.
+function deliveryProblem(result) {
+  if (!result.running) {
+    return {
+      title: 'El modo directo no está andando',
+      body: 'En tu compu no arrancó la conexión con el grupo (la sigo intentando). Si tenés antivirus, permití "syncthing", o cerrá y abrí Bloque.',
+      log: 'el modo directo no está prendido',
+    };
+  }
+  if (!result.online) {
+    return {
+      title: 'Tu compu no llega al grupo',
+      body: 'El modo directo no puede salir a internet. Revisá la conexión, y si tenés antivirus o firewall, permití "syncthing".',
+      log: 'no se puede anunciar en internet',
+    };
+  }
+  return {
+    title: 'Dejá Bloque abierto',
+    body: 'No encontré ninguna otra compu del grupo conectada. Si tus amigos tienen Bloque abierto, puede que un antivirus o firewall esté bloqueando "syncthing" en alguna de las compus.',
+    log: 'ninguna compu del grupo conectada',
+  };
 }
 
 async function checkDeliveries() {

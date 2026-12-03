@@ -141,11 +141,28 @@ class P2P extends EventEmitter {
   start(onProgress) {
     if (this.proc && this.ready) return Promise.resolve();
     if (!this.starting) {
-      this.starting = this.launch(onProgress).finally(() => {
-        this.starting = null;
-      });
+      this.starting = this.launch(onProgress)
+        .catch((err) => {
+          // Si no arrancó (en Windows, a veces el de la sesión anterior sigue
+          // con la base tomada un rato), se vuelve a probar solo. Antes quedaba
+          // apagado hasta reiniciar Bloque, y la compu no le pasaba el mundo a nadie.
+          this.retryLater();
+          throw err;
+        })
+        .finally(() => {
+          this.starting = null;
+        });
     }
     return this.starting;
+  }
+
+  retryLater(ms = 30000) {
+    if (this.stopping || this.retryTimer || !Object.keys(this.data.groups).length) return;
+    this.retryTimer = setTimeout(() => {
+      this.retryTimer = null;
+      if (this.stopping || (this.proc && this.ready)) return;
+      this.start().catch((err) => applog.log('directo', `Sigue sin arrancar: ${err.message}`));
+    }, ms);
   }
 
   async launch(onProgress) {
@@ -283,6 +300,8 @@ class P2P extends EventEmitter {
     this.stopping = true;
     clearInterval(this.timer);
     this.timer = null;
+    clearTimeout(this.retryTimer);
+    this.retryTimer = null;
     const { proc } = this;
     if (!proc) return;
     const closed = new Promise((resolve) => proc.once('close', resolve));
@@ -503,8 +522,13 @@ class P2P extends EventEmitter {
   // mundo a los demás cuando esta se apague. Sin el chequeo de `file`, una
   // compu que todavía no se enteró del cambio figuraría al 100%.
   async delivered(sharedId, file) {
-    if (!this.ready || !this.has(sharedId)) return { peers: [], have: [] };
+    if (!this.ready || !this.has(sharedId)) return { running: false, online: false, peers: [], have: [] };
     const id = folderId(sharedId);
+    // ¿Llega a internet para que los demás la encuentren? (se anuncia en el
+    // servidor de descubrimiento de Syncthing). Sin eso, nadie se puede conectar.
+    const status = await this.api('GET', '/rest/system/status').catch(() => null);
+    const announce = Object.entries((status && status.discoveryStatus) || {}).filter(([k]) => k.startsWith('global@'));
+    const online = !announce.length || announce.some(([, v]) => !v || !v.error);
     const { connections = {} } = (await this.api('GET', '/rest/system/connections').catch(() => null)) || {};
     const folder = await this.api('GET', `/rest/config/folders/${id}`);
     const peers = folder.devices.map((d) => d.deviceID).filter((d) => d !== this.me && connections[d] && connections[d].connected);
@@ -518,7 +542,7 @@ class P2P extends EventEmitter {
       names.push(name);
       if (announced.has(deviceId) && done && done.completion >= 100 && !done.needBytes) have.push(name);
     }
-    return { peers: names, have };
+    return { running: true, online, peers: names, have };
   }
 
   // Antes de cerrar Bloque: espera a que los conectados terminen de bajar.

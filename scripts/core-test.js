@@ -720,6 +720,7 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     const devices = ['YO', 'ANA', 'BETO', 'CARLA', 'DANI'];
     const completion = { ANA: 100, BETO: 40, CARLA: 100, DANI: 100 };
     p.api = async (method, url) => {
+      if (url === '/rest/system/status') return { discoveryStatus: { 'global@https://v4/': { error: null }, 'global@https://v6/': { error: 'no route' } } };
       if (url === '/rest/system/connections') return { connections: { ANA: { connected: true }, BETO: { connected: true }, CARLA: { connected: true }, DANI: { connected: false } } };
       if (url.startsWith('/rest/config/folders/')) return { devices: devices.map((deviceID) => ({ deviceID })) };
       if (url.startsWith('/rest/db/file')) return { availability: [{ id: 'ANA' }, { id: 'BETO' }, { id: 'DANI' }] };
@@ -730,10 +731,46 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     };
     const result = await p.delivered(sharedId, 'estado.json');
     assert.deepEqual(result.peers, ['ANA (PC)', 'BETO (PC)', 'CARLA (PC)']);
+    assert.equal(result.online, true);
     assert.deepEqual(result.have, ['ANA (PC)']);
     // Nadie conectado: nadie lo tiene.
-    p.api = async (method, url) => (url === '/rest/system/connections' ? { connections: {} } : url.startsWith('/rest/config/folders/') ? { devices: devices.map((deviceID) => ({ deviceID })) } : { availability: [] });
-    assert.deepEqual(await p.delivered(sharedId, 'estado.json'), { peers: [], have: [] });
+    // Nadie conectado y sin poder anunciarse en internet: el problema es de esta compu.
+    p.api = async (method, url) =>
+      url === '/rest/system/status'
+        ? { discoveryStatus: { 'global@https://v4/': { error: 'timeout' }, 'global@https://v6/': { error: 'no route' } } }
+        : url === '/rest/system/connections'
+          ? { connections: {} }
+          : url.startsWith('/rest/config/folders/')
+            ? { devices: devices.map((deviceID) => ({ deviceID })) }
+            : { availability: [] };
+    assert.deepEqual(await p.delivered(sharedId, 'estado.json'), { running: true, online: false, peers: [], have: [] });
+    // Sin el modo directo prendido.
+    p.ready = false;
+    assert.equal((await p.delivered(sharedId, 'estado.json')).running, false);
+  });
+
+  await test('Directo: si no arranca, lo vuelve a intentar solo', async () => {
+    const { P2P } = core('p2p.js');
+    const p = new P2P({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'bloque-p2p-')), machine: async () => ({ id: 'x', name: 'Yo' }) });
+    p.data = { groups: { g: { joined: true } } };
+    let tries = 0;
+    p.launch = async () => {
+      if (++tries < 3) throw new Error('base tomada');
+      p.proc = {};
+      p.ready = true;
+    };
+    const realRetry = p.retryLater.bind(p);
+    p.retryLater = () => realRetry(20);
+    await assert.rejects(p.start(), /base tomada/);
+    for (let i = 0; i < 50 && !p.ready; i++) await new Promise((r) => setTimeout(r, 20));
+    assert.equal(tries, 3);
+    assert.equal(p.ready, true);
+    // Una vez apagado a propósito, no insiste.
+    p.ready = false;
+    p.proc = null;
+    p.stopping = true;
+    p.retryLater();
+    assert.equal(p.retryTimer, undefined);
   });
 
   await test('Compartido: si dos guardan sin verse, no se pierde ninguno', async () => {
