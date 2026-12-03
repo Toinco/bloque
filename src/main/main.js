@@ -870,6 +870,7 @@ async function sharedLoop() {
     if (gateEnabled()) {
       const access = await github.check().catch(() => null);
       if (access) setAdmin(access.admin);
+      if (access && access.ok && shared) shared.setInvitedName(access.name);
       if (access && access.reason === 'denied' && !runner.proc) {
         notify('Bloque', 'Tu código de invitación ya no está habilitado.');
         quitAnyway = true;
@@ -1928,6 +1929,7 @@ async function passGate() {
   let status = await github.check();
   if (status.ok) {
     setAdmin(status.admin);
+    if (status && status.ok && shared) shared.setInvitedName(status.name);
     return true;
   }
   return new Promise((resolve) => {
@@ -1944,6 +1946,7 @@ async function passGate() {
       status = await github.check({ code: String(code || '') });
       if (status.ok) {
         setAdmin(status.admin);
+        if (status && status.ok && shared) shared.setInvitedName(status.name);
         finish(true);
       }
       return status;

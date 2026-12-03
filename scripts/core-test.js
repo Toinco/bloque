@@ -1419,6 +1419,21 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     assert.deepStrictEqual(got.map((m) => [m.id, m.old]), [['viejo', true], ['nuevo', false]]);
   });
 
+  await test('Nombre de cada compu: el de la invitación, no el usuario de Windows', async () => {
+    const { Shared } = core('shared');
+    const dir = path.join(tmp, 'nombre-invitado');
+    fs.mkdirSync(dir, { recursive: true });
+    const sinCodigo = await new Shared({}, dir).me();
+    assert.ok(sinCodigo.name);
+    fs.writeFileSync(path.join(dir, 'acceso.json'), JSON.stringify({ name: 'ALAN', admin: false }));
+    const s = new Shared({}, dir);
+    const me = await s.me();
+    assert.strictEqual(me.name, 'ALAN');
+    assert.strictEqual(me.id, sinCodigo.id);
+    s.setInvitedName('TOMAS#x\n');
+    assert.strictEqual((await s.me()).name, 'TOMAS x');
+  });
+
   await test('Java: no usa uno más viejo que el que pide la versión', () => {
     const { javaChoice } = core('runner');
     assert.strictEqual(javaChoice({ javaMajor: 25, javaOverride: { major: 21, gc: 'zgc' } }).major, 25);
