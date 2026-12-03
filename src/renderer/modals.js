@@ -772,6 +772,7 @@ async function init() {
   state.runner = { serverId: snapshot.serverId, status: snapshot.status, players: snapshot.players };
   state.tunnel = await api.call('tunnel:state');
   state.shared = (await api.call('shared:statuses')) || {};
+  state.undelivered = (await api.call('shared:delivery').catch(() => null)) || {};
   state.update = await api.call('update:state');
   await reloadServers();
   if (state.runner.serverId && state.servers.some((s) => s.id === state.runner.serverId)) {

@@ -107,6 +107,8 @@ let startingId = null;
 let startWork = Promise.resolve();
 let checkRun = 0;
 let appQuitting = false;
+// Cerrar sin preguntar por el mundo que todavía no le llegó a nadie.
+let quitAnyway = false;
 // Reinicio en curso (programado, o porque el server se cayó): el server se
 // apaga y se vuelve a prender sin soltar el túnel ni el server compartido.
 let restarting = null;
@@ -482,8 +484,9 @@ function afterStop(id) {
       if (meta.shared) {
         send('shared:changed', { serverId: id, status: 'uploading' });
         try {
-          await shared.push(await store.get(id), (p) => send('shared:changed', { serverId: id, status: 'uploading', ...p }));
-          send('shared:changed', { serverId: id, status: 'uploaded' });
+          const pushed = await shared.push(await store.get(id), (p) => send('shared:changed', { serverId: id, status: 'uploading', ...p }));
+          const delivery = await trackDelivery(pushed).catch(() => null);
+          send('shared:changed', { serverId: id, status: 'uploaded', undelivered: Boolean(delivery && !delivery.have.length) });
         } catch (err) {
           send('shared:changed', { serverId: id, status: 'failed', error: err.message });
         } finally {
@@ -497,6 +500,55 @@ function afterStop(id) {
       refreshAwake();
     });
   pendingWork = Promise.all([pendingWork, work]);
+}
+
+// ---------- Mundo que todavía no le llegó a nadie ----------
+//
+// En el modo directo, el mundo que se guardó al apagar queda solo en esta compu
+// hasta que otra del grupo con Bloque abierto lo baje. Si esta se cierra o se
+// apaga antes, los demás prenden con la versión anterior (y lo que se jugó
+// queda esperando a que esta vuelva). Acá se lleva la cuenta y se avisa.
+const undelivered = new Map(); // serverId -> { sharedId, rev, name }
+
+async function trackDelivery(meta) {
+  if (!meta || !meta.shared || !meta.shared.p2p || !p2p) return null;
+  const entry = { sharedId: meta.shared.sharedId, rev: meta.shared.rev, name: meta.name };
+  // Que Syncthing anote ya el estado.json nuevo, antes de preguntar quién lo tiene.
+  await p2p.scan(entry.sharedId).catch(() => {});
+  const result = await p2p.delivered(entry.sharedId, 'estado.json');
+  if (result.have.length) {
+    undelivered.delete(meta.id);
+    return result;
+  }
+  undelivered.set(meta.id, entry);
+  // Si alguien conectado lo está bajando, no hace falta asustar: se avisa cuando termine.
+  if (!result.peers.length) {
+    notify('Dejá Bloque abierto', `Ninguna otra compu del grupo está conectada, así que el mundo de ${meta.name} quedó solo en la tuya. Si cerrás Bloque o apagás la compu antes de que alguien lo abra, los demás van a prender la versión anterior.`);
+  }
+  send('shared:delivery', deliveryState());
+  return result;
+}
+
+async function checkDeliveries() {
+  for (const [id, entry] of undelivered) {
+    const meta = await store.get(id).catch(() => null);
+    // Ya hay otra versión más nueva en la compu (alguien más guardó después): esta ya no importa.
+    if (!meta || !meta.shared || meta.shared.rev !== entry.rev) {
+      undelivered.delete(id);
+      continue;
+    }
+    const result = await p2p.delivered(entry.sharedId, 'estado.json').catch(() => null);
+    if (result && result.have.length) {
+      undelivered.delete(id);
+      const who = result.have.map((n) => n.replace(/\s*\(.*\)$/, '')).join(', ');
+      notify('Tu mundo ya llegó al grupo', `${who} ya tiene el mundo de ${entry.name}. Ya podés cerrar Bloque.`);
+    }
+  }
+  send('shared:delivery', deliveryState());
+}
+
+function deliveryState() {
+  return Object.fromEntries([...undelivered.keys()].map((id) => [id, true]));
 }
 
 async function onRunnerState(state) {
@@ -667,6 +719,7 @@ let lastUpdateCheck = 0;
 const published = new Set();
 async function sharedLoop() {
   const folders = await pollShared().catch(() => []);
+  if (undelivered.size) await checkDeliveries().catch(() => {});
   await features.slowTick(folders).catch(() => {});
   // Comparte esta versión de la app y busca versiones más nuevas de los demás.
   for (const folder of folders) {
@@ -683,6 +736,7 @@ async function sharedLoop() {
       if (access) setAdmin(access.admin);
       if (access && access.reason === 'denied' && !runner.proc) {
         notify('Bloque', 'Tu código de invitación ya no está habilitado.');
+        quitAnyway = true;
         app.quit();
         return;
       }
@@ -699,6 +753,8 @@ async function sharedLoop() {
 async function installUpdate() {
   if (runner.proc) throw new Error('Apagá el server antes de actualizar Bloque.');
   const info = await updater.install();
+  // La versión nueva se abre sola enseguida y sigue pasando el mundo: no se pregunta.
+  quitAnyway = true;
   setTimeout(() => app.quit(), 500);
   return info;
 }
@@ -1253,6 +1309,7 @@ function registerIpc() {
 
   handle('shared:status', async (id) => shared.status(await store.get(id)));
   handle('shared:statuses', () => sharedStatuses);
+  handle('shared:delivery', () => deliveryState());
   handle('shared:share', async (id, { includeTunnel } = {}) => {
     requireStopped(id, 'compartirlo');
     const folder = await pickFolder('Elegí una carpeta vacía dentro de Google Drive, Dropbox, OneDrive o iCloud Drive');
@@ -1974,6 +2031,31 @@ app.whenReady().then(async () => {
 // Antes de salir, deja que el server guarde el mundo y se cierre bien.
 let quitting = false;
 app.on('before-quit', (event) => {
+  // El mundo de la última partida todavía no le llegó a nadie: si se cierra
+  // ahora, los demás prenden la versión anterior. Se pregunta una vez.
+  if (!quitting && !quitAnyway && undelivered.size && !runner.proc) {
+    event.preventDefault();
+    const names = [...undelivered.values()].map((e) => e.name).join(', ');
+    const options = {
+      type: 'warning',
+      buttons: ['Dejar Bloque abierto', 'Cerrar igual'],
+      defaultId: 0,
+      cancelId: 0,
+      message: 'Tu mundo todavía no le llegó a nadie',
+      detail: `Lo que jugaron en ${names} está guardado solo en esta compu. Si cerrás Bloque, tus amigos van a prender la versión anterior hasta que lo vuelvas a abrir mientras ellos también lo tienen abierto.\n\nDejalo abierto (y la compu prendida) hasta que otra compu del grupo abra Bloque: te aviso cuando le llegue.`,
+    };
+    (win && !win.isDestroyed() && win.isVisible() ? dialog.showMessageBox(win, options) : dialog.showMessageBox(options))
+      .then(({ response }) => {
+        if (response !== 1) {
+          appQuitting = false;
+          return;
+        }
+        quitAnyway = true;
+        app.quit();
+      })
+      .catch(() => {});
+    return;
+  }
   appQuitting = true;
   if (quitting || !runner || (!runner.proc && !startingId && !restarting && !tunnel.proc && !tunnel.direct && !savingWorld && !(p2p && p2p.proc) && !backups.busy.size && !(features && features.pool.state().length))) {
     if (features && !quitting) features.shutdown().catch(() => {});

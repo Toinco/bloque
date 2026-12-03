@@ -30,6 +30,8 @@ const state = {
   tunnel: { linked: false, status: 'off', address: null, claimUrl: null, error: null },
   check: { status: 'idle' },
   shared: {},
+  // Servers cuyo último mundo guardado todavía no le llegó a otra compu del grupo.
+  undelivered: {},
   versions: {},
   creating: false,
   samples: [],
@@ -276,6 +278,9 @@ function renderSharedBanner(server) {
   let warn = false;
   if (shared.available === false) {
     text = 'No encuentro la carpeta compartida en esta compu. Abrí Google Drive (o la app que la sincroniza) y esperá a que termine.';
+    warn = true;
+  } else if (state.undelivered[server.id] && !isActive(server)) {
+    text = 'El mundo que guardaste todavía no le llegó a nadie del grupo. Dejá Bloque abierto y la compu prendida hasta que otro abra Bloque: te aviso cuando le llegue. Si cerrás antes, tus amigos van a prender la versión anterior.';
     warn = true;
   } else if (isActive(server)) {
     text = 'Lo tenés prendido vos. Cuando lo apagues, se sube a la carpeta compartida solo lo que cambió del mundo.';
@@ -1250,12 +1255,16 @@ function bindAppEvents() {
       if (event.status !== 'working') loadBackups();
     }
   });
+  api.on('shared:delivery', (undelivered) => {
+    state.undelivered = undelivered || {};
+    render();
+  });
   api.on('shared:changed', async (event) => {
     if (event.status === 'downloading') busy('Trayendo la última versión del mundo…', event);
     if (event.status === 'saving') busy('Terminando de guardar el mundo…');
     if (event.status === 'ready') busy(null);
     if (event.status === 'uploading' && !event.total) toast('Subiendo a la carpeta compartida lo que cambió del mundo…');
-    if (event.status === 'uploaded') toast('Mundo guardado en la carpeta compartida.');
+    if (event.status === 'uploaded') toast(event.undelivered ? 'Mundo guardado, pero todavía no le llegó a nadie del grupo. Dejá Bloque abierto.' : 'Mundo guardado en la carpeta compartida.', Boolean(event.undelivered));
     if (event.status === 'failed') toast(event.error, true);
     if (event.status === 'uploaded' || event.status === 'failed') {
       state.shared = (await run(() => api.call('shared:statuses'))) || state.shared;

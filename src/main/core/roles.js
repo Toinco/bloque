@@ -27,6 +27,7 @@ const MEMBER_CALLS = new Set([
   'shared:relocate',
   'shared:status',
   'shared:statuses',
+  'shared:delivery',
   'shared:versions',
   'p2p:cancel',
   'p2p:state',

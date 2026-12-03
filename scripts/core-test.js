@@ -708,6 +708,34 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     assert.equal(p2p.proves(name, 'cd'.repeat(16), sharedId, device), false);
   });
 
+  await test('Directo: sabe a qué compus conectadas ya les llegó el mundo', async () => {
+    const { P2P } = core('p2p.js');
+    const sharedId = require('crypto').randomUUID();
+    const p = new P2P({ dataDir: fs.mkdtempSync(path.join(os.tmpdir(), 'bloque-p2p-')), machine: async () => ({ id: 'x', name: 'Yo' }) });
+    p.ready = true;
+    p.me = 'YO';
+    p.data = { groups: { [sharedId]: { joined: true, name: 'Grupo' } } };
+    // ANA ya tiene todo; BETO está conectado pero bajando; CARLA dice 100% pero
+    // todavía no se enteró del estado.json nuevo; DANI no está conectado.
+    const devices = ['YO', 'ANA', 'BETO', 'CARLA', 'DANI'];
+    const completion = { ANA: 100, BETO: 40, CARLA: 100, DANI: 100 };
+    p.api = async (method, url) => {
+      if (url === '/rest/system/connections') return { connections: { ANA: { connected: true }, BETO: { connected: true }, CARLA: { connected: true }, DANI: { connected: false } } };
+      if (url.startsWith('/rest/config/folders/')) return { devices: devices.map((deviceID) => ({ deviceID })) };
+      if (url.startsWith('/rest/db/file')) return { availability: [{ id: 'ANA' }, { id: 'BETO' }, { id: 'DANI' }] };
+      if (url.startsWith('/rest/config/devices/')) return { name: `${url.split('/').pop()} (PC)#firma` };
+      const m = /device=(\w+)/.exec(url);
+      if (url.startsWith('/rest/db/completion') && m) return { completion: completion[m[1]], needBytes: completion[m[1]] < 100 ? 1000 : 0 };
+      throw new Error(`no esperado: ${url}`);
+    };
+    const result = await p.delivered(sharedId, 'estado.json');
+    assert.deepEqual(result.peers, ['ANA (PC)', 'BETO (PC)', 'CARLA (PC)']);
+    assert.deepEqual(result.have, ['ANA (PC)']);
+    // Nadie conectado: nadie lo tiene.
+    p.api = async (method, url) => (url === '/rest/system/connections' ? { connections: {} } : url.startsWith('/rest/config/folders/') ? { devices: devices.map((deviceID) => ({ deviceID })) } : { availability: [] });
+    assert.deepEqual(await p.delivered(sharedId, 'estado.json'), { peers: [], have: [] });
+  });
+
   await test('Compartido: si dos guardan sin verse, no se pierde ninguno', async () => {
     const { Shared } = core('shared.js');
     const { ServerStore } = core('servers');

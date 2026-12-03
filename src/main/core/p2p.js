@@ -498,6 +498,29 @@ class P2P extends EventEmitter {
     await this.api('POST', `/rest/db/scan?folder=${folderId(sharedId)}${sub ? `&sub=${encodeURIComponent(sub)}` : ''}`).catch(() => {});
   }
 
+  // ¿A qué compus conectadas ya les llegó todo lo de la carpeta, incluida la
+  // última versión de `file` (estado.json)? Solo esas compus pueden pasarle el
+  // mundo a los demás cuando esta se apague. Sin el chequeo de `file`, una
+  // compu que todavía no se enteró del cambio figuraría al 100%.
+  async delivered(sharedId, file) {
+    if (!this.ready || !this.has(sharedId)) return { peers: [], have: [] };
+    const id = folderId(sharedId);
+    const { connections = {} } = (await this.api('GET', '/rest/system/connections').catch(() => null)) || {};
+    const folder = await this.api('GET', `/rest/config/folders/${id}`);
+    const peers = folder.devices.map((d) => d.deviceID).filter((d) => d !== this.me && connections[d] && connections[d].connected);
+    const info = await this.api('GET', `/rest/db/file?folder=${id}&file=${encodeURIComponent(file)}`).catch(() => null);
+    const announced = new Set(((info && info.availability) || []).filter((a) => !a.fromTemporary).map((a) => a.id));
+    const names = [];
+    const have = [];
+    for (const deviceId of peers) {
+      const [config, done] = await Promise.all([this.api('GET', `/rest/config/devices/${deviceId}`), this.api('GET', `/rest/db/completion?folder=${id}&device=${deviceId}`).catch(() => null)]);
+      const name = String(config.name || '').split('#')[0];
+      names.push(name);
+      if (announced.has(deviceId) && done && done.completion >= 100 && !done.needBytes) have.push(name);
+    }
+    return { peers: names, have };
+  }
+
   // Antes de cerrar Bloque: espera a que los conectados terminen de bajar.
   async flush(maxMs = 90000) {
     const end = Date.now() + maxMs;
