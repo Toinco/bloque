@@ -182,6 +182,19 @@ function merge(base, folders, seen) {
 
 const gameChecks = new Map();
 
+// Salida de "tasklist /V /FO CSV /NH": ¿hay un java con una ventana "Minecraft…"?
+// (La última columna es el título de la ventana.) Si hay otro Minecraft
+// abierto, de otro perfil, también cuenta: mejor esperar que pisar algo.
+function minecraftWindowOpen(csv) {
+  return String(csv || '').split(/\r?\n/).some((line) => {
+    const cols = line.match(/"[^"]*"/g);
+    if (!cols || cols.length < 2) return false;
+    const image = cols[0].slice(1, -1).toLowerCase();
+    const title = cols[cols.length - 1].slice(1, -1);
+    return (image === 'javaw.exe' || image === 'java.exe') && /minecraft/i.test(title);
+  });
+}
+
 // true / false, o null si no se pudo saber (entonces no se escribe nada).
 async function gameRunning(gameDir) {
   const cached = gameChecks.get(gameDir);
@@ -193,7 +206,19 @@ async function gameRunning(gameDir) {
     if (process.platform === 'win32') {
       // En UTF-8: si no, una ruta con tildes o ñ (C:\Users\José) no se reconoce.
       const script = "[Console]::OutputEncoding = [System.Text.Encoding]::UTF8; Get-CimInstance Win32_Process -Filter \"Name='javaw.exe' OR Name='java.exe'\" | ForEach-Object { $_.CommandLine }";
-      ({ stdout } = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 20000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 }));
+      try {
+        const out = await execFileAsync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 20000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+        // Un error en la consulta (con la salida vacía) no es "no hay juego".
+        if (String(out.stderr || '').trim()) throw new Error(out.stderr);
+        ({ stdout } = out);
+      } catch {
+        // En algunas compus la consulta de procesos de Windows (WMI) está
+        // rota. Entonces se mira la ventana: el juego se llama "Minecraft…".
+        const out = await execFileAsync('tasklist', ['/V', '/FO', 'CSV', '/NH'], { timeout: 30000, windowsHide: true, maxBuffer: 16 * 1024 * 1024 });
+        running = minecraftWindowOpen(out.stdout);
+        gameChecks.set(gameDir, { at: Date.now(), running });
+        return running;
+      }
     } else {
       ({ stdout } = await execFileAsync('ps', ['-axww', '-o', 'command'], { timeout: 10000, maxBuffer: 16 * 1024 * 1024 }));
     }
@@ -312,9 +337,11 @@ async function syncNow({ dataDir, meta, gameDir, addresses = [], isGameRunning =
   const pending = folders.filter((f) => !f.bad && (f.missing ? list.length > 0 : !sameCounts(counts(f.list.map(waypointKey)), wanted)));
   const creating = list.length ? toCreate : [];
   let wrote = 0;
+  let game = false;
   if (pending.length || creating.length) {
     // Con el juego abierto (o sin saberlo) no se escribe: el mod pisaría todo.
-    if ((await isGameRunning(gameDir)) === false) {
+    game = await isGameRunning(gameDir);
+    if (game === false) {
       for (const f of pending) {
         await writeWaypoints(path.join(savesRoot, f.name), list);
         seen[f.name] = list.map(waypointKey);
@@ -330,8 +357,30 @@ async function syncNow({ dataDir, meta, gameDir, addresses = [], isGameRunning =
   // Lo que hay en cada carpeta que no se escribió queda anotado como visto.
   for (const f of readable) if (!pending.includes(f) || !wrote) seen[f.name] = f.list.map(waypointKey);
 
-  await writeState(dataDir, meta.id, { gameDir, addresses: known, base: list, seen });
-  return { changed: wrote > 0, waypoints: list.length, folders: names.length + (wrote ? creating.length : 0) };
+  // Para mostrar en la app cómo va (ver status).
+  const waiting = (pending.length || creating.length) && game !== false;
+  const status = {
+    state: !names.length && !list.length ? 'none' : waiting ? (game === true ? 'game-open' : 'unknown') : 'ok',
+    waypoints: list.length,
+    folders: names.length + (wrote ? creating.length : 0),
+    at: new Date().toISOString(),
+  };
+  await writeState(dataDir, meta.id, { gameDir, addresses: known, base: list, seen, status });
+  return { changed: wrote > 0, ...status };
 }
 
-module.exports = { sync, gameRunning, folderName, groupFolder, merge, waypointKey, safePathComponent };
+// Cómo quedó la última vez, para la app: { state, waypoints, folders, at } o
+// null si todavía no se miró. state: 'ok' (iguales en todas las direcciones),
+// 'game-open' (esperando que se cierre el juego), 'unknown' (no se pudo saber
+// si el juego está abierto) o 'none' (no hay waypoints de Simple Map).
+async function status(dataDir, id) {
+  if (!/^[\w-]{1,100}$/.test(String(id))) return null;
+  try {
+    const data = JSON.parse(await fs.promises.readFile(stateFile(dataDir, id), 'utf8'));
+    return data && data.status && typeof data.status.state === 'string' ? data.status : null;
+  } catch {
+    return null;
+  }
+}
+
+module.exports = { sync, status, gameRunning, minecraftWindowOpen, folderName, groupFolder, merge, waypointKey, safePathComponent };

@@ -819,6 +819,8 @@ async function selectServer(id) {
       state.samples = [];
     }
   }
+  $('waypoints-status').hidden = true;
+  refreshWaypoints().catch(() => {});
   showTab('console');
   render();
 }
@@ -826,6 +828,41 @@ async function selectServer(id) {
 function render() {
   renderSidebar();
   renderServer();
+}
+
+// ---------- Waypoints del mapa (Simple Map) ----------
+
+// Bloque junta los waypoints de todas las direcciones del server en el juego
+// de esta compu (ver waypoints.js en main). Acá se muestra cómo va.
+async function refreshWaypoints() {
+  const server = selected();
+  const line = $('waypoints-status');
+  if (!server) return;
+  const id = server.id;
+  const info = await api.call('waypoints:status', id).catch(() => null);
+  if (state.selectedId !== id) return;
+  if (!info || info.state === 'none') {
+    line.hidden = true;
+    return;
+  }
+  const n = info.waypoints === 1 ? '1 waypoint' : `${info.waypoints} waypoints`;
+  let text;
+  let tone = '';
+  if (info.state === 'ok') {
+    text = info.folders > 1
+      ? `✓ Waypoints del mapa al día: ${n}, los mismos lo prenda quien lo prenda.`
+      : `✓ Waypoints del mapa al día: ${n}.`;
+    tone = 'ok';
+  } else if (info.state === 'game-open') {
+    text = `Waypoints del mapa: hay ${n} para pasar a tu juego. Cerrá el Minecraft y esperá un minuto antes de volver a entrar.`;
+    tone = 'warn';
+  } else {
+    text = `Waypoints del mapa: hay ${n} para pasar a tu juego, pero no pude ver si el Minecraft está cerrado. Cerralo y esperá un minuto.`;
+    tone = 'warn';
+  }
+  line.textContent = text;
+  line.className = `small waypoints-status${tone ? ` ${tone}` : ''}`;
+  line.hidden = false;
 }
 
 async function reloadServers() {
@@ -1368,4 +1405,6 @@ function bindAppEvents() {
       render();
     }
   });
+  // Los waypoints del mapa se juntan cada 20 segundos: se vuelve a mirar cómo van.
+  setInterval(() => refreshWaypoints().catch(() => {}), 10000);
 }

@@ -31,6 +31,11 @@
   };
 
   await check('Lista de servers', () => document.querySelectorAll('.server-item').length === 2);
+  await check('Waypoints del mapa: avisa que hay que cerrar el juego', async () => {
+    await wait(500);
+    const line = document.getElementById('waypoints-status');
+    return visible('waypoints-status') && /7 waypoints/.test(line.textContent) && /Cerrá el Minecraft/.test(line.textContent);
+  });
   await check('Hay nueve pestañas', () => document.querySelectorAll('.tab').length === 9);
 
   for (const name of ['console', 'chat', 'people', 'group', 'world', 'mods', 'perf', 'backups', 'settings']) {

@@ -35,6 +35,9 @@ server('prueba-paper-aaaaaa', { name: 'Survival de prueba', type: 'paper', mcVer
 server('prueba-fabric-bbbbbb', { name: 'Mods de prueba', type: 'fabric', mcVersion: '1.21.1', releaseTime: '2024-08-08T12:24:45+00:00', javaMajor: 21 }, { 'server.properties': 'level-name=world\n', 'mods/.keep': '' });
 fs.mkdirSync(path.join(data, 'fotos', 'prueba-paper-aaaaaa'), { recursive: true });
 for (const n of ['1', '2', '3']) fs.copyFileSync(path.join(root, 'build', 'icon.png'), path.join(data, 'fotos', 'prueba-paper-aaaaaa', `foto-${n}.png`));
+// Waypoints del mapa: esperando que se cierre el juego (se ve debajo de "Preparar mi Minecraft").
+fs.mkdirSync(path.join(data, 'mapa-waypoints'), { recursive: true });
+fs.writeFileSync(path.join(data, 'mapa-waypoints', 'prueba-paper-aaaaaa.json'), JSON.stringify({ gameDir: '', addresses: [], base: [], seen: {}, status: { state: 'game-open', waypoints: 7, folders: 3, at: new Date().toISOString() } }));
 fs.writeFileSync(path.join(data, 'ajustes.json'), JSON.stringify({ wizardDone: true, tutorialsOff: true, sounds: false, keepInTray: false, shareAppUpdates: false }));
 
 const electron = require(path.join(root, 'node_modules', 'electron'));

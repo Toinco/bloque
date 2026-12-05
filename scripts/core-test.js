@@ -1556,6 +1556,14 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     assert.ok(!w.groupFolder(w.folderName('mc.hypixel.net')) && !w.groupFolder(w.folderName('8.8.8.8')) && !w.groupFolder('mp_100.64.0.1_000000000000'));
   });
 
+  await test('Waypoints del mapa: en Windows sin WMI, ve la ventana del juego', () => {
+    const { minecraftWindowOpen } = core('waypoints');
+    const row = (image, title) => `"${image}","4242","Console","1","812.345 K","Running","PC\\thiago","0:01:02","${title}"`;
+    assert.ok(minecraftWindowOpen([row('chrome.exe', 'YouTube'), row('javaw.exe', 'Minecraft* 26.3 - Multijugador (servidor de terceros)')].join('\r\n')));
+    assert.ok(!minecraftWindowOpen([row('javaw.exe', 'N/A'), row('java.exe', 'N/D'), row('Minecraft.exe', 'Minecraft Launcher')].join('\r\n')));
+    assert.ok(!minecraftWindowOpen(''));
+  });
+
   await test('Waypoints del mapa: se ven los mismos lo prenda quien lo prenda', async () => {
     const w = core('waypoints');
     const { serversDat } = core('client');
@@ -1595,10 +1603,14 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     put('100.64.0.1', [wp('Mina', 20), wp('Portal', 50)]);
     await sync(true);
     assert.deepStrictEqual(get('100.64.0.2'), ['Mina']);
+    assert.strictEqual((await w.status(dataDir, meta.id)).state, 'game-open');
     await sync(null);
     assert.deepStrictEqual(get('100.64.0.2'), ['Mina']);
+    assert.strictEqual((await w.status(dataDir, meta.id)).state, 'unknown');
     await sync(false);
     assert.deepStrictEqual(get('100.64.0.2'), ['Mina', 'Portal']);
+    assert.deepStrictEqual(await w.status(dataDir, meta.id).then((x) => [x.state, x.waypoints, x.folders]), ['ok', 2, 2]);
+    assert.strictEqual(await w.status(dataDir, '../x'), null);
 
     // Si el archivo desaparece (el mod aparta uno roto), no cuenta como borrar todo.
     fs.rmSync(path.join(saves, w.folderName('100.64.0.1'), 'waypoints.json'));

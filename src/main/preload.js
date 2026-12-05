@@ -121,6 +121,7 @@ const CALLS = [
   'players:setAdmin',
   'personal:add',
   'personal:list',
+  'waypoints:status',
   'personal:remove',
   'personal:search',
   'players:setInvitedBy',

@@ -595,6 +595,9 @@ module.exports = function featuresIpc(deps) {
   function register(handle) {
     const { mutate, requireStopped, isRunning } = ctx;
 
+    // Cómo van los waypoints del mapa (Simple Map) en el juego de esta compu.
+    handle('waypoints:status', (id) => waypoints.status(dataDir, String(id || '')));
+
     // Spark: qué mod o plugin causa el lag.
     handle('spark:profile', async (id, seconds) => {
       const meta = await store.get(id);

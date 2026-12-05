@@ -119,6 +119,8 @@ const MEMBER_CALLS = new Set([
   'personal:list',
   'personal:remove',
   'personal:search',
+  // Cómo van los waypoints del mapa en su propio juego
+  'waypoints:status',
   'clipboard:copy',
   'diagnose:fix',
   'open:external',

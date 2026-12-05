@@ -946,6 +946,19 @@ input[type='checkbox'] {
   color: var(--warn);
 }
 
+.waypoints-status {
+  margin: 6px 0 0;
+  color: var(--muted);
+}
+
+.waypoints-status.ok {
+  color: var(--grass-hi);
+}
+
+.waypoints-status.warn {
+  color: var(--warn);
+}
+
 .error-text {
   color: #ff8a78;
   font-size: 13px;
