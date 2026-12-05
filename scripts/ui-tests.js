@@ -318,6 +318,42 @@
     if (visible('prep-group-panel')) throw new Error('se ve el panel del grupo');
     closeModal('modal-prepare');
   });
+  await check('Copia de otro a medio llegar: barra y aviso antes de prender', async () => {
+    const server = selected();
+    const before = { shared: server.shared, status: state.shared[server.id], p2p: state.p2p };
+    try {
+      server.shared = { p2p: true, sharedId: 'prueba', version: 3, folder: '/no' };
+      state.p2p = { running: true, groups: { prueba: { joined: true, peers: 1, need: 5, percent: 40, devices: [] } } };
+      const status = (incoming) => ({ available: true, p2p: true, upToDate: false, savedBy: 'ALAN (PC)', savedAt: new Date().toISOString(), players: [], incoming });
+      state.shared[server.id] = status({ ready: false, percent: 45, have: 45 * 1024 * 1024, total: 100 * 1024 * 1024, savedBy: 'ALAN (PC)' });
+      render();
+      if (!visible('shared-progress')) throw new Error('no se ve la barra');
+      if (document.getElementById('shared-bar').style.width !== '45%') throw new Error('la barra no está en 45%');
+      if (!/ALAN: 45%/.test(document.getElementById('shared-text').textContent)) throw new Error(document.getElementById('shared-text').textContent);
+      document.getElementById('power').click();
+      await wait(300);
+      if (!visible('modal-incoming')) throw new Error('no avisó que falta la última copia');
+      if (!/45 MB de 100 MB/.test(document.getElementById('incoming-amount').textContent)) throw new Error('no dice cuánto falta');
+      if (visible('incoming-anyway')) throw new Error('ofrece prender igual mientras se baja');
+      // La compu de Alan se desconecta: ahora sí se puede prender con la propia.
+      state.p2p.groups.prueba.peers = 0;
+      renderIncomingModal();
+      if (!visible('incoming-anyway')) throw new Error('no ofrece prender con la propia');
+      // Termina de llegar: se cierra solo (sin prender, porque no lo pidió).
+      state.shared[server.id] = status({ ready: true, percent: 100, have: 1, total: 1 });
+      renderIncomingModal();
+      await wait(100);
+      if (visible('modal-incoming')) throw new Error('no se cerró al llegar');
+      if (state.runner.serverId === server.id && state.runner.status !== 'stopped') throw new Error('se prendió sin pedirlo');
+    } finally {
+      server.shared = before.shared;
+      state.p2p = before.p2p;
+      if (before.status) state.shared[server.id] = before.status;
+      else delete state.shared[server.id];
+      if (!document.getElementById('modal-incoming').hidden) closeModal('modal-incoming');
+      render();
+    }
+  });
   await check('Sin errores en la consola de la ventana', () => !(window.__bloqueErrors || []).length || (() => { throw new Error(window.__bloqueErrors.join(' | ')); })());
 
   return { passed, failed, log };

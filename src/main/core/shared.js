@@ -5,7 +5,7 @@ const crypto = require('crypto');
 const { execFile, execFileSync } = require('child_process');
 const { promisify } = require('util');
 const nbt = require('./nbt');
-const { SyncStore, manifestName, readObject, manifestComplete } = require('./sync');
+const { SyncStore, manifestName, readObject, manifestComplete, manifestMissing } = require('./sync');
 
 const execFileAsync = promisify(execFile);
 
@@ -296,6 +296,8 @@ class Shared {
     this.machine = null;
     this.sync = new SyncStore(dataDir);
     this.tickCache = new Map();
+    // Cuánto faltaba bajar de cada versión la primera vez que se vio (para la barra).
+    this.incomingBase = new Map();
   }
 
   // Lo que dicen estado.json y las copias que deja Syncthing si dos compus lo
@@ -508,7 +510,7 @@ class Shared {
         throw new Error(
           opts.offline
             ? `La última versión del server (guardada por ${state.savedBy || 'otra persona'}) todavía no llegó a esta compu, y la compu que la tiene no está conectada. Pedile que abra Bloque un momento.`
-            : `Se está bajando la última versión del server (guardada por ${state.savedBy || 'otra persona'}). Esperá a que termine y probá de nuevo.`,
+            : `No tenés la última copia del server (la guardó ${state.savedBy || 'otra persona'}). Esperá a que se descargue y después prendelo.`,
         );
       }
     }
@@ -521,6 +523,32 @@ class Shared {
     await fs.promises.mkdir(this.store.dir(meta.id), { recursive: true });
     await this.sync.download(folder, this.store.dir(meta.id), meta.id, excluded(meta), manifest, onProgress);
     return this.applySettings(meta, manifest.settings, state.version, state.rev, lineageOf(state), state.ticks);
+  }
+
+  // ¿Llegó a esta compu la última copia del grupo? null si no hay nada que
+  // bajar (ya la tiene, o la de esta compu es más nueva). Si no, quién la
+  // guardó y cuánto va llegando: { ready, percent, have, total }. percent es
+  // null mientras todavía no llegó ni la lista de archivos.
+  async incoming(meta, folder, state) {
+    if (!state || sameVersion(state, meta.shared)) return null;
+    const local = await this.localState(meta);
+    if (local.version > 0) {
+      await this.withTicks(folder, state);
+      if (beats(local, state)) return null;
+    }
+    const base = { savedBy: state.savedBy || null, savedAt: state.savedAt || null };
+    // Formato 1 (un .zip): no se puede saber cuánto va.
+    if ((state.format || 1) < 2) return { ...base, ready: true, percent: 100, have: 0, total: 0 };
+    const manifest = await this.sync.manifest(folder, state.manifest || manifestName(state.version), state.rev).catch(() => null);
+    if (!manifest || !manifest.files) return { ...base, ready: false, percent: null, have: 0, total: 0 };
+    const { missing } = manifestMissing(folder, manifest);
+    const key = `${meta.id}:${state.rev || state.version}`;
+    // Lo que faltaba al principio es el 0%: así la barra muestra lo que se baja
+    // ahora, y no lo que ya estaba de versiones anteriores.
+    const start = Math.max(this.incomingBase.get(key) || 0, missing);
+    this.incomingBase.set(key, start);
+    if (!missing) return { ...base, ready: true, percent: 100, have: start, total: start };
+    return { ...base, ready: false, percent: Math.min(99, Math.floor((100 * (start - missing)) / start)), have: start - missing, total: start };
   }
 
   async saveConflict(meta, folder, onProgress) {
@@ -853,6 +881,7 @@ class Shared {
       savedAt: state ? state.savedAt : null,
       savedBy: state ? state.savedBy : null,
       upToDate: Boolean(state && sameVersion(state, meta.shared)),
+      incoming: await this.incoming(meta, folder, state).catch(() => null),
       hasTunnel,
       address: info && !stale ? info.address : null,
       bedrockAddress: info ? info.bedrockAddress || null : null,

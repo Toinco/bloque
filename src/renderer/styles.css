@@ -847,6 +847,14 @@ input[type='checkbox'] {
   font-size: 13.5px;
 }
 
+.banner-body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+
 .banner.warn {
   border-color: rgba(232, 184, 74, 0.35);
   background: rgba(232, 184, 74, 0.08);

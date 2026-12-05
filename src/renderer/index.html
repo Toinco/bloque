@@ -114,7 +114,10 @@
 
         <div id="shared-banner" class="banner" hidden>
           <span class="banner-icon" aria-hidden="true">⇄</span>
-          <span id="shared-text"></span>
+          <div class="banner-body">
+            <span id="shared-text"></span>
+            <div id="shared-progress" class="progress" hidden><div id="shared-bar" class="progress-bar"></div></div>
+          </div>
         </div>
 
         <div id="address-card" class="card address-card">
@@ -1190,6 +1193,21 @@
         <div class="dialog-actions">
           <button id="confirm-cancel" class="btn btn-ghost">Cancelar</button>
           <button id="confirm-ok" class="mc-btn mc-red"></button>
+        </div>
+      </div>
+    </div>
+
+    <!-- Prender sin tener la última copia del grupo -->
+    <div id="modal-incoming" class="modal" hidden>
+      <div class="dialog dialog-narrow" role="dialog" aria-modal="true" aria-labelledby="incoming-title">
+        <h2 id="incoming-title" class="pixel-title">No tenés la última copia</h2>
+        <p id="incoming-text" class="pre-line"></p>
+        <div class="progress"><div id="incoming-bar" class="progress-bar"></div></div>
+        <p id="incoming-amount" class="muted small"></p>
+        <div class="dialog-actions">
+          <button id="incoming-close" class="btn btn-ghost">Cerrar</button>
+          <button id="incoming-anyway" class="mc-btn mc-stone" hidden>Prender con mi copia</button>
+          <button id="incoming-wait" class="mc-btn mc-green">Prender cuando termine</button>
         </div>
       </div>
     </div>

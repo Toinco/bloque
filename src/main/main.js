@@ -816,6 +816,9 @@ function watchSharedFolders(folders) {
   }
 }
 
+let incomingTimer = null;
+const INCOMING_POLL_MS = 3000;
+
 async function pollShared() {
   const servers = await store.list().catch(() => []);
   const sharedServers = servers.filter((s) => s.shared);
@@ -848,6 +851,13 @@ async function pollShared() {
   send('shared:statuses', next);
   refreshChatListeners(sharedServers);
   updateTray();
+  // Mientras llega la copia de otra compu, la barra se actualiza seguido.
+  if (!incomingTimer && Object.values(next).some((st) => st && st.incoming && !st.incoming.ready)) {
+    incomingTimer = setTimeout(() => {
+      incomingTimer = null;
+      pollShared().catch(() => {});
+    }, INCOMING_POLL_MS);
+  }
   return folders;
 }
 

@@ -941,7 +941,7 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     const had = objects(folder);
     fs.cpSync(beto, folder, { recursive: true, filter: (src) => !src.includes(`${path.sep}objetos${path.sep}`) || had.has(path.relative(path.join(beto, 'objetos'), src)) || fs.statSync(src).isDirectory() });
     // Antes: "Todavía se está bajando… (99%)" y no dejaba prender.
-    await assert.rejects(a.s.pull(await a.store.get(a.id)), /Se está bajando/);
+    await assert.rejects(a.s.pull(await a.store.get(a.id)), /No tenés la última copia/);
     const opts = { offline: true };
     await a.s.pull(await a.store.get(a.id), null, opts);
     assert.equal(opts.usedLocal.savedBy, 'beto');
@@ -956,6 +956,42 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     assert.equal(world(b), 'lo de ana');
     const versions = await b.s.versions(await b.store.get(b.id));
     assert.ok(versions.some((v) => v.savedBy === 'beto' && !v.current), 'lo de Beto tiene que estar en el historial');
+  });
+
+  await test('Compartido: muestra cuánto va llegando de la copia de otro', async () => {
+    const { folder, a, b, play } = await pair('llegando');
+    // Al principio Beto ya tiene la misma versión: no hay nada que bajar.
+    assert.equal((await b.s.status(await b.store.get(b.id))).incoming, null);
+    const ana = `${folder}-ana`;
+    fs.cpSync(folder, ana, { recursive: true });
+    await a.store.setFlags(a.id, { shared: { ...(await a.store.get(a.id)).shared, folder: ana } });
+    fs.writeFileSync(path.join(a.store.dir(a.id), 'world', 'r.1.0.mca'), Buffer.alloc(3000, 1));
+    play(a, 90000, 'lo de ana');
+    await a.s.push(await a.store.get(a.id));
+    // A Beto le llega la lista, pero ningún archivo nuevo.
+    const objects = (dir) => new Set(fs.readdirSync(path.join(dir, 'objetos'), { recursive: true }).map(String));
+    const had = objects(folder);
+    const fresh = [...objects(ana)].filter((rel) => !had.has(rel) && fs.statSync(path.join(ana, 'objetos', rel)).isFile());
+    fs.cpSync(ana, folder, { recursive: true, filter: (src) => !src.includes(`${path.sep}objetos${path.sep}`) || had.has(path.relative(path.join(ana, 'objetos'), src)) || fs.statSync(src).isDirectory() });
+    let inc = (await b.s.status(await b.store.get(b.id))).incoming;
+    assert.equal(inc.savedBy, 'ana');
+    assert.equal(inc.ready, false);
+    assert.equal(inc.percent, 0);
+    assert.ok(inc.total > 3000);
+    await assert.rejects(b.s.pull(await b.store.get(b.id)), /No tenés la última copia/);
+    // Llega el archivo grande: avanza la barra.
+    const big = fresh.reduce((x, y) => (fs.statSync(path.join(ana, 'objetos', x)).size >= fs.statSync(path.join(ana, 'objetos', y)).size ? x : y));
+    fs.mkdirSync(path.dirname(path.join(folder, 'objetos', big)), { recursive: true });
+    fs.copyFileSync(path.join(ana, 'objetos', big), path.join(folder, 'objetos', big));
+    inc = (await b.s.status(await b.store.get(b.id))).incoming;
+    assert.equal(inc.ready, false);
+    assert.ok(inc.percent > 50 && inc.percent < 100, `va ${inc.percent}%`);
+    // Llega todo: lista para prender, y al prender ya no hay nada que bajar.
+    fs.cpSync(ana, folder, { recursive: true });
+    inc = (await b.s.status(await b.store.get(b.id))).incoming;
+    assert.equal(inc.ready, true);
+    await b.s.pull(await b.store.get(b.id));
+    assert.equal((await b.s.status(await b.store.get(b.id))).incoming, null);
   });
 
   await test('Compartido: volver a una versión anterior (con menos juego) les llega a todos', async () => {

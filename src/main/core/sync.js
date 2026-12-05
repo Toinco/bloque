@@ -146,6 +146,21 @@ function manifestComplete(folder, manifest) {
   return Object.values((manifest && manifest.files) || {}).every(({ h }) => objectExists(folder, h));
 }
 
+// Cuánto falta que llegue de una versión: bytes (sin comprimir) de los archivos
+// cuyo objeto todavía no está en la carpeta compartida.
+function manifestMissing(folder, manifest) {
+  let missing = 0;
+  let total = 0;
+  let files = 0;
+  for (const { h, s } of Object.values((manifest && manifest.files) || {})) {
+    total += s || 0;
+    if (objectExists(folder, h)) continue;
+    missing += s || 0;
+    files++;
+  }
+  return { missing, total, files };
+}
+
 function objectExists(folder, h) {
   const { raw, gz } = objectPaths(folder, h);
   return fs.existsSync(raw) || fs.existsSync(gz);
@@ -289,7 +304,7 @@ class SyncStore {
           const ok = await downloadObject(folder, h, path.join(staging, rel));
           if (!ok) {
             throw new Error(
-              `Hay una versión más nueva del server (guardada por ${manifest.savedBy || 'otra persona'}), pero todavía se está bajando. Esperá un poco y probá de nuevo.`,
+              `No tenés la última copia del server (la guardó ${manifest.savedBy || 'otra persona'}). Esperá a que se descargue y después prendelo.`,
             );
           }
           changed.push(rel);
@@ -479,4 +494,4 @@ async function mirrorManifest(from, to, name) {
   return copied;
 }
 
-module.exports = { SyncStore, manifestName, padVersion, hashFile, walk, objectsSize, mirrorManifest, readObject, manifestComplete, VERSIONS, OBJECTS };
+module.exports = { SyncStore, manifestName, padVersion, hashFile, walk, objectsSize, mirrorManifest, readObject, manifestComplete, manifestMissing, VERSIONS, OBJECTS };

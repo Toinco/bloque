@@ -62,6 +62,33 @@ const savingElsewhere = (server) => {
   return s && s.savingBy && !isActive(server) ? s.savingBy : null;
 };
 
+// La última copia del grupo todavía no llegó entera a esta compu.
+const incomingCopy = (server) => {
+  const s = sharedStatus(server);
+  return s && s.incoming && !s.incoming.ready && !isActive(server) && !hostedElsewhere(server) ? s.incoming : null;
+};
+
+// ¿Alguna compu conectada le está mandando archivos a esta? null si no se
+// sabe (carpetas de Google Drive o Dropbox).
+function copySending(server) {
+  if (!server.shared || !server.shared.p2p || !state.p2p || !state.p2p.groups) return null;
+  const g = state.p2p.groups[server.shared.sharedId];
+  if (!g) return null;
+  return Boolean(g.peers && g.need);
+}
+
+function incomingText(server, inc) {
+  const who = inc.savedBy ? shortName(inc.savedBy) : 'otra persona';
+  if (copySending(server) === false) return `La última copia la tiene ${who}, pero su compu no está conectada para pasártela. Pedile que abra Bloque.`;
+  if (inc.percent == null) return `Bajando la copia de ${who}… empezando.`;
+  return `Bajando la copia de ${who}: ${inc.percent}%`;
+}
+
+function setCopyBar(bar, inc) {
+  bar.classList.toggle('indeterminate', inc.percent == null);
+  bar.style.width = inc.percent == null ? '' : `${inc.percent}%`;
+}
+
 // Con un server compartido apagado, cada cambio trae lo último de la carpeta
 // compartida y lo vuelve a subir: puede tardar unos segundos.
 async function sharedCall(server, ...args) {
@@ -97,6 +124,8 @@ function renderSidebar() {
       if (status === 'running') subText = `${state.runner.players.length} jugando`;
       else if (hostedElsewhere(server)) subText = `Lo prendió ${shortName(shared.host)}`;
       else if (savingElsewhere(server)) subText = `Apagado · ${shortName(shared.savingBy)} lo está subiendo`;
+      else if (incomingCopy(server) && incomingCopy(server).percent != null) subText = `Bajando la copia · ${incomingCopy(server).percent}%`;
+      else if (incomingCopy(server)) subText = 'Bajando la copia…';
       const sub = el('span', 'server-item-sub', subText);
       if (server.shared && !hostedElsewhere(server) && status !== 'running') sub.append(el('span', 'shared-mark', ' · compartido'));
       text.append(sub);
@@ -276,6 +305,9 @@ function renderSharedBanner(server) {
   }
   let text = '';
   let warn = false;
+  const inc = incomingCopy(server);
+  $('shared-progress').hidden = !inc;
+  if (inc) setCopyBar($('shared-bar'), inc);
   if (shared.available === false) {
     text = 'No encuentro la carpeta compartida en esta compu. Abrí Google Drive (o la app que la sincroniza) y esperá a que termine.';
     warn = true;
@@ -288,8 +320,11 @@ function renderSharedBanner(server) {
     text = `${shortName(shared.host)} lo tiene prendido${shared.startedAt ? ` desde ${timeAgo(shared.startedAt)}` : ''}. Podés entrar a jugar con la dirección de abajo.`;
   } else if (shared.savingBy) {
     text = `${shortName(shared.savingBy)} lo apagó y está subiendo el mundo a la carpeta compartida. Cuando termine, lo puede prender cualquiera.`;
+  } else if (inc) {
+    warn = copySending(server) === false;
+    text = warn ? incomingText(server, inc) : `${incomingText(server, inc)}. Hasta que termine no tenés la última copia del mundo: esperá antes de prenderlo.`;
   } else if (!shared.upToDate && shared.savedBy) {
-    text = `Hay una versión más nueva guardada por ${shortName(shared.savedBy)} (${timeAgo(shared.savedAt)}). Se baja sola cuando lo prendas.`;
+    text = `Ya llegó la versión más nueva, guardada por ${shortName(shared.savedBy)} (${timeAgo(shared.savedAt)}). Se usa cuando lo prendas.`;
   } else {
     text = `Server compartido. Lo puede prender cualquiera que tenga la carpeta${shared.savedBy ? `; la última vez lo guardó ${shortName(shared.savedBy)}, ${timeAgo(shared.savedAt)}` : ''}.`;
   }
@@ -1100,6 +1135,7 @@ async function togglePower() {
     toast('Ya hay otro server prendido. Apagalo primero.', true);
     return;
   }
+  if (incomingCopy(server) && !(await waitForCopy(server))) return;
   if (!server.eulaAccepted) {
     if (!(await askEula())) return;
     const updated = await run(() => api.call('servers:acceptEula', server.id));
@@ -1112,6 +1148,60 @@ async function togglePower() {
   state.chat = [];
   showTab('console');
   await run(() => api.call('server:start', server.id));
+}
+
+// ---------- Esperar la última copia ----------
+
+let copyWait = null;
+
+// Avisa que falta la última copia y espera. true: prender (ya llegó y pidió
+// prender al terminar, o eligió prender con la suya).
+function waitForCopy(server) {
+  if (copyWait) copyWait.resolve(false);
+  return new Promise((resolve) => {
+    copyWait = { serverId: server.id, resolve, auto: false };
+    const wait = $('incoming-wait');
+    wait.disabled = false;
+    wait.textContent = 'Prender cuando termine';
+    openModal('modal-incoming');
+    renderIncomingModal();
+  });
+}
+
+function finishCopyWait(answer) {
+  if (!copyWait) return;
+  const { resolve } = copyWait;
+  copyWait = null;
+  closeModal('modal-incoming');
+  resolve(answer);
+}
+
+function renderIncomingModal() {
+  if (!copyWait) return;
+  const server = state.servers.find((s) => s.id === copyWait.serverId);
+  if (!server || hostedElsewhere(server)) return finishCopyWait(false);
+  const inc = incomingCopy(server);
+  if (!inc) {
+    if (!copyWait.auto) toast('Ya llegó la última copia. Ya lo podés prender.');
+    return finishCopyWait(copyWait.auto);
+  }
+  const offline = copySending(server) === false;
+  $('incoming-text').textContent = `${incomingText(server, inc)}\n\nEsperá a que se descargue: si lo prendés con la copia vieja, se juega sobre un mundo que no es el último.`;
+  setCopyBar($('incoming-bar'), inc);
+  $('incoming-amount').textContent = inc.total ? `${formatSize(inc.have)} de ${formatSize(inc.total)}` : '';
+  $('incoming-anyway').hidden = !(offline && server.shared.version > 0);
+}
+
+function bindCopyWait() {
+  $('incoming-close').addEventListener('click', () => finishCopyWait(false));
+  $('incoming-anyway').addEventListener('click', () => finishCopyWait(true));
+  $('incoming-wait').addEventListener('click', () => {
+    if (!copyWait) return;
+    copyWait.auto = true;
+    const wait = $('incoming-wait');
+    wait.disabled = true;
+    wait.textContent = 'Se prende al terminar…';
+  });
 }
 
 async function copyAddress() {
@@ -1144,6 +1234,7 @@ function bindAppEvents() {
   });
 
   $('power').addEventListener('click', togglePower);
+  bindCopyWait();
   $('restart').addEventListener('click', () => run(() => api.call('server:restart')));
   document.querySelectorAll('.tab').forEach((tab) => tab.addEventListener('click', () => showTab(tab.dataset.tab)));
   $('stat-perf-card').addEventListener('click', () => {
@@ -1245,6 +1336,7 @@ function bindAppEvents() {
   api.on('shared:statuses', (statuses) => {
     state.shared = statuses;
     render();
+    renderIncomingModal();
     if (currentTab() === 'people') renderPeople();
   });
   api.on('select:server', (id) => selectServer(id));

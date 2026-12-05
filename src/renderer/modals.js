@@ -743,6 +743,10 @@ function bindModalEvents() {
       $('eula-cancel').click();
       return;
     }
+    if (!$('modal-incoming').hidden) {
+      $('incoming-close').click();
+      return;
+    }
     const open = [...document.querySelectorAll('.modal')].filter((m) => !m.hidden && m.id !== 'busy' && m.id !== 'modal-confirm');
     const top = open[open.length - 1];
     if (top && !(top.id === 'modal-create' && state.creating)) {
