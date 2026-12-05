@@ -10,6 +10,7 @@ const { MODRINTH, identifyFiles, projectsInfo, TARGETS, latestVersion, primaryFi
 const { minecraftDir } = require('./world');
 const nbt = require('./nbt');
 const personalMod = require('./personal');
+const waypoints = require('./waypoints');
 
 const execFileAsync = promisify(execFile);
 
@@ -524,6 +525,9 @@ async function prepareClient({ meta, serverDir, dataDir, address, extras = {}, o
     await fs.promises.writeFile(file, serversDat([{ name: meta.name, ip: address, acceptTextures }, ...others]));
     await fs.promises.writeFile(marker, '');
   }
+  // Los waypoints del mapa (Simple Map) que quedaron en otras direcciones del
+  // server pasan a esta (ver waypoints.js). Si falla, se reintenta solo.
+  await waypoints.sync({ dataDir, meta, gameDir, addresses: address ? [address] : [] }).catch(() => {});
 
   // El perfil en el launcher oficial (y en el de la Microsoft Store, si está).
   const profileId = `bloque-${meta.id}`;

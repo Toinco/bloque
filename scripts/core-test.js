@@ -1545,6 +1545,80 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     for (const f of ['servers/uno/libraries/a.txt', 'mapa-privado/uno/marcas.json', 'fotos-privadas/uno/f.png']) assert.ok(fs.existsSync(path.join(other, f)), f);
   });
 
+  await test('Waypoints del mapa: la carpeta se llama igual que en Simple Map', () => {
+    const w = core('waypoints');
+    assert.strictEqual(w.folderName(''), 'mp_unknown_e3b0c44298fc');
+    assert.strictEqual(w.folderName(' 100.64.0.1:25570 '), w.folderName('100.64.0.1:25570'));
+    assert.ok(/^mp_100\.64\.0\.1_25570_[0-9a-f]{12}$/.test(w.folderName('100.64.0.1:25570')));
+    assert.ok(/^mp_raro\.\._nombre_[0-9a-f]{12}$/.test(w.folderName('..Raro..@@nombre')));
+    assert.strictEqual(w.folderName('x'.repeat(80)).length, 'mp_'.length + 48 + 1 + 12);
+    assert.ok(w.groupFolder(w.folderName('100.101.5.7')) && w.groupFolder(w.folderName('100.64.0.1:25570')) && w.groupFolder(w.folderName('localhost')));
+    assert.ok(!w.groupFolder(w.folderName('mc.hypixel.net')) && !w.groupFolder(w.folderName('8.8.8.8')) && !w.groupFolder('mp_100.64.0.1_000000000000'));
+  });
+
+  await test('Waypoints del mapa: se ven los mismos lo prenda quien lo prenda', async () => {
+    const w = core('waypoints');
+    const { serversDat } = core('client');
+    const dataDir = path.join(tmp, 'wp-datos');
+    const gameDir = path.join(tmp, 'wp-juego');
+    const saves = path.join(gameDir, 'simplemap', 'saves');
+    const meta = { id: 'wp1', name: 'Survival' };
+    const put = (address, list) => {
+      fs.mkdirSync(path.join(saves, w.folderName(address)), { recursive: true });
+      fs.writeFileSync(path.join(saves, w.folderName(address), 'waypoints.json'), JSON.stringify(list));
+    };
+    const get = (address) => JSON.parse(fs.readFileSync(path.join(saves, w.folderName(address), 'waypoints.json'), 'utf8')).map((p) => p.name).sort();
+    const wp = (name, x) => ({ name, x, y: 64, z: -x, hasY: true, iconType: 0, iconItem: '', scale: 1, dimension: 'minecraft:overworld', deathPoint: false, group: 'Default' });
+    fs.mkdirSync(gameDir, { recursive: true });
+    fs.writeFileSync(path.join(gameDir, 'servers.dat'), serversDat([{ name: 'Survival', ip: '100.64.0.1' }, { name: 'Otro', ip: '192.168.1.50' }]));
+    put('100.64.0.1', [wp('Casa', 10)]);
+    put('100.64.0.2', [wp('Mina', 20)]);
+    put('mc.hypixel.net', [wp('Ajeno', 30)]);
+    put('192.168.1.50', [wp('Del otro', 40)]);
+    const sync = (running, addresses = []) => w.sync({ dataDir, meta, gameDir, addresses, isGameRunning: async () => running });
+
+    // Recupera los de las dos direcciones, sin tocar los de otros servers.
+    await sync(false);
+    assert.deepStrictEqual(get('100.64.0.1'), ['Casa', 'Mina']);
+    assert.deepStrictEqual(get('100.64.0.2'), ['Casa', 'Mina']);
+    assert.deepStrictEqual(get('mc.hypixel.net'), ['Ajeno']);
+    assert.deepStrictEqual(get('192.168.1.50'), ['Del otro']);
+
+    // Lo que se borra en una, se borra en todas (y no vuelve).
+    put('100.64.0.2', [wp('Mina', 20)]);
+    await sync(false);
+    await sync(false);
+    assert.deepStrictEqual(get('100.64.0.1'), ['Mina']);
+    assert.deepStrictEqual(get('100.64.0.2'), ['Mina']);
+
+    // Con el juego abierto no se escribe nada; al cerrarlo, sí.
+    put('100.64.0.1', [wp('Mina', 20), wp('Portal', 50)]);
+    await sync(true);
+    assert.deepStrictEqual(get('100.64.0.2'), ['Mina']);
+    await sync(null);
+    assert.deepStrictEqual(get('100.64.0.2'), ['Mina']);
+    await sync(false);
+    assert.deepStrictEqual(get('100.64.0.2'), ['Mina', 'Portal']);
+
+    // Si el archivo desaparece (el mod aparta uno roto), no cuenta como borrar todo.
+    fs.rmSync(path.join(saves, w.folderName('100.64.0.1'), 'waypoints.json'));
+    await sync(true);
+    put('100.64.0.1', [wp('Aldea', 60)]);
+    await sync(false);
+    assert.deepStrictEqual(get('100.64.0.2'), ['Aldea', 'Mina', 'Portal']);
+    assert.deepStrictEqual(get('100.64.0.1'), ['Aldea', 'Mina', 'Portal']);
+
+    // Una dirección nueva que Bloque conoce ya tiene su carpeta antes de entrar.
+    await sync(false, ['100.64.0.9']);
+    assert.deepStrictEqual(get('100.64.0.9'), ['Aldea', 'Mina', 'Portal']);
+
+    // Cambiar un waypoint (nombre o lugar) en una carpeta se ve en las otras.
+    put('100.64.0.9', [wp('Aldea', 60), wp('Mina', 20), wp('Portal del Nether', 50)]);
+    await sync(false);
+    assert.deepStrictEqual(get('100.64.0.2'), ['Aldea', 'Mina', 'Portal del Nether']);
+    assert.deepStrictEqual(get('mc.hypixel.net'), ['Ajeno']);
+  });
+
   fs.rmSync(tmp, { recursive: true, force: true });
   console.log(`\n${passed} bien, ${failed} mal`);
   process.exit(failed ? 1 : 0);

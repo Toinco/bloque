@@ -23,7 +23,8 @@ const { EVENTS: PARTY_EVENTS } = require('./core/party');
 const { Sleeper, wakeOnLan } = require('./core/sleeper');
 const network = require('./core/network');
 const modcheck = require('./core/modcheck');
-const { syncFromShared, extrasSupported, SHADERS, companionList, readGroupExtras } = require('./core/client');
+const { syncFromShared, extrasSupported, SHADERS, companionList, readGroupExtras, gameDirFor } = require('./core/client');
+const waypoints = require('./core/waypoints');
 const mcupdates = require('./core/mcupdates');
 const photowire = require('./core/photowire');
 const applog = require('./core/applog');
@@ -490,6 +491,18 @@ module.exports = function featuresIpc(deps) {
           notified.add(`prepare:${meta.id}:${meta.mcVersion}`);
           ctx.notify(`${meta.name} cambió de versión`, 'Abrí Bloque y tocá "Preparar mi Minecraft" para seguir entrando.');
         }
+      }
+
+      // Waypoints del mapa (Simple Map): el mod los guarda según la dirección
+      // con la que se entra, y con Tailscale cambia según quién lo prenda. Se
+      // juntan los de todas las direcciones de este server (ver waypoints.js).
+      {
+        const addresses = [];
+        const status = ctx.sharedStatuses()[meta.id];
+        if (status && status.address) addresses.push(status.address);
+        const t = tunnel.state();
+        if (ctx.isRunning(meta.id) && t.status === 'online' && t.address) addresses.push(t.address);
+        await waypoints.sync({ dataDir, meta, gameDir: gameDirFor(meta), addresses }).catch((err) => applog.log('waypoints', err.message));
       }
 
       // El grupo recomienda shaders o mods nuevos para el juego de cada uno.
