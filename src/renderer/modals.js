@@ -204,114 +204,7 @@ function openAppSettings() {
   $('app-cf-key').value = s.curseforgeKey;
   $('app-about').textContent = `Bloque ${state.info.version} · Esta compu se muestra como "${state.info.machine.name}".`;
   fillAppExtras();
-  loadInvites();
   openModal('modal-app');
-}
-
-// ---------- Invitados (los admins, desde cualquier compu) ----------
-
-const inviteMessage = (code) => `Te paso Bloque. Instalala, abrila y poné este código (una sola vez): ${code}`;
-
-async function loadInvites() {
-  const st = await api.call('invites:state').catch(() => ({ admin: false, list: [] }));
-  $('invites-card').hidden = !(st.admin || st.needsCode) || !isAdmin();
-  if ($('invites-card').hidden) return;
-  $('invite-unlock').hidden = !st.needsCode;
-  $('invite-add-row').hidden = Boolean(st.needsCode);
-  const box = $('invite-list');
-  box.replaceChildren();
-  if (st.needsCode) return;
-  if (!st.list.length) {
-    const p = document.createElement('p');
-    p.className = 'muted small';
-    p.textContent = 'Todavía no invitaste a nadie.';
-    box.append(p);
-  }
-  for (const inv of st.list) {
-    const row = document.createElement('div');
-    row.className = 'invite-row';
-    const name = document.createElement('span');
-    name.className = 'grow';
-    name.innerHTML = '<strong></strong> <span class="muted small"></span>';
-    name.firstChild.textContent = inv.nombre;
-    name.lastChild.textContent = `desde ${inv.desde}`;
-    if (inv.admin) {
-      const badge = document.createElement('span');
-      badge.className = 'invite-admin';
-      badge.textContent = inv.owner ? 'Dueño' : 'Admin';
-      name.insertBefore(badge, name.lastChild);
-    }
-    const code = document.createElement('code');
-    code.textContent = inv.code || '(código en otra compu)';
-    row.append(name, code);
-    if (inv.code) {
-      const copy = document.createElement('button');
-      copy.className = 'btn btn-ghost';
-      copy.textContent = 'Copiar';
-      copy.addEventListener('click', async () => {
-        await api.call('clipboard:copy', inviteMessage(inv.code));
-        toast(`Copiado el mensaje para ${inv.nombre}.`);
-      });
-      row.append(copy);
-    }
-    box.append(row);
-    if (inv.owner) continue;
-    row.append(
-      button(inv.admin ? 'Sacar admin' : 'Hacer admin', 'btn btn-ghost', async () => {
-        const ok = await confirmDialog(
-          inv.admin
-            ? { title: `Sacarle el admin a ${inv.nombre}`, text: `${inv.nombre} va a poder prender el server, ver todo, hablar por el chat y votar, pero no cambiar nada.`, okLabel: 'Sacar admin' }
-            : { title: `Hacer admin a ${inv.nombre}`, text: `${inv.nombre} va a poder cambiar todo: mundos, mods, jugadores, backups y ajustes. Igual que vos: también va a poder invitar, quitar y elegir admins.`, okLabel: 'Hacer admin', tone: 'green' },
-        );
-        if (!ok) return;
-        const result = await withBusy('Guardando…', () => api.call('invites:setAdmin', inv.nombre, !inv.admin));
-        if (!result) return;
-        toast(`${result.nombre} ${result.admin ? 'ahora es admin' : 'ya no es admin'}. Le llega en unos 10 minutos, o al volver a abrir Bloque.`);
-        loadInvites();
-      }),
-    );
-    const remove = document.createElement('button');
-    remove.className = 'btn btn-ghost';
-    remove.textContent = 'Quitar';
-    remove.addEventListener('click', async () => {
-      const ok = await confirmDialog({
-        title: `Quitar a ${inv.nombre}`,
-        text: `${inv.nombre} ya no va a poder abrir Bloque (se le bloquea en unos minutos). Si después lo querés de vuelta, lo invitás de nuevo y le pasás el código nuevo.`,
-        okLabel: 'Quitar',
-      });
-      if (!ok) return;
-      if ((await run(() => api.call('invites:remove', inv.nombre))) !== undefined) {
-        toast(`${inv.nombre} ya no puede usar Bloque.`);
-        loadInvites();
-      }
-    });
-    row.append(remove);
-  }
-}
-
-async function unlockInvites() {
-  const code = $('invite-unlock-code').value.trim();
-  if (!code) return $('invite-unlock-code').focus();
-  if ((await withBusy('Revisando…', () => api.call('invites:unlock', code))) === undefined) return;
-  $('invite-unlock-code').value = '';
-  toast('Listo: desde esta compu ya podés invitar y elegir admins.');
-  loadInvites();
-}
-
-async function addInvite() {
-  const name = $('invite-name').value.trim();
-  if (!name) return $('invite-name').focus();
-  const result = await withBusy('Invitando…', () => api.call('invites:add', name));
-  if (!result) return;
-  $('invite-name').value = '';
-  $('invite-new-name').textContent = result.nombre;
-  $('invite-new-code').textContent = result.code;
-  $('invite-new').hidden = false;
-  $('invite-new-copy').onclick = async () => {
-    await api.call('clipboard:copy', inviteMessage(result.code));
-    toast(`Copiado. Mandáselo a ${result.nombre} junto con la app.`);
-  };
-  loadInvites();
 }
 
 async function saveAppSetting(patch) {
@@ -717,10 +610,6 @@ function bindModalEvents() {
   $('prepare-cancel').addEventListener('click', () => closeModal('modal-prepare'));
   $('findings-close').addEventListener('click', () => closeModal('modal-findings'));
   $('explain-close').addEventListener('click', () => closeModal('modal-explain'));
-  $('invite-add').addEventListener('click', addInvite);
-  $('invite-unlock-ok').addEventListener('click', unlockInvites);
-  $('invite-unlock-code').addEventListener('keydown', (e) => e.key === 'Enter' && unlockInvites());
-  $('invite-name').addEventListener('keydown', (e) => e.key === 'Enter' && addInvite());
   $('update-install').addEventListener('click', async () => {
     const ok = await confirmDialog({
       title: `Actualizar a Bloque ${state.update.version}`,

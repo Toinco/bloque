@@ -1061,7 +1061,7 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     const verbs = /:(set(?!tings)|create|delete|remove|install|update|restore|command|ban|mute|kick|warn|unban|unmute|switch|import|add|save(?!s)|apply|rename|clean|change|share|invite)/;
     const fine = new Set(['group:setPhotosPrivate', 'mc:update', 'update:install', 'settings:set', 'wake:set', 'web:set', 'connection:set', 'servers:setRam', 'marks:importPhotos', 'marks:remove', 'marks:save', 'photoGroups:create', 'photoGroups:rename', 'photoGroups:set', 'personal:add', 'personal:remove']);
     for (const c of roles.MEMBER_CALLS) assert.ok(!verbs.test(c) || fine.has(c), `${c} no debería estar permitido`);
-    for (const c of ['server:command', 'invites:setAdmin', 'group:addPhotos', 'photoGroups:remove', 'canal:nuevo']) assert.throws(() => roles.requireAllowed(c, [], false), /Solo un admin/);
+    for (const c of ['server:command', 'group:addPhotos', 'photoGroups:remove', 'canal:nuevo']) assert.throws(() => roles.requireAllowed(c, [], false), /Solo un admin/);
     assert.ok(roles.allowed('client:prepare', ['x', { sodium: true }]));
     assert.ok(!roles.allowed('client:prepare', ['x', { forGroup: true }]));
     // Lo propio sí; recomendarle extras a todo el grupo, no.
@@ -1074,91 +1074,27 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     roles.requireAllowed('server:command', [], true);
   });
 
-  await test('Roles: un admin maneja los invitados desde su compu igual que el dueño', async () => {
-    const { Invites } = core('invites');
-    const { GithubAccess, codeHash } = core('github');
-    let data = { invitados: [{ nombre: 'Dueño', hash: codeHash('BLOQ-AAAA-AAAA'), admin: true }] };
-    const remote = (inv) => {
-      inv.read = async () => ({ sha: '1', data: JSON.parse(JSON.stringify(data)) });
-      inv.write = async (file) => ((data = JSON.parse(JSON.stringify(file.data))), file);
+  await test('Actualizaciones: busca en los releases públicos, sin mandar credenciales', async () => {
+    const { GithubReleases } = core('github');
+    const gh = new GithubReleases();
+    const realFetch = global.fetch;
+    let sent;
+    const release = (tag, extra = {}) => ({ tag_name: tag, body: '', assets: [{ name: `Bloque-${tag.slice(1)}-win32-x64.zip`, size: 1, url: 'https://x', digest: 'sha256:abc' }], ...extra });
+    global.fetch = async (url, opts) => {
+      sent = { url, headers: opts.headers };
+      return { ok: true, json: async () => [release('v0.8.0-beta.1', { prerelease: true }), release('v0.7.0')] };
     };
-    // La compu del dueño (con gh) invita a "Yo 2" y lo hace admin.
-    const owner = new Invites({ dir: path.join(tmp, 'inv-dueño') });
-    owner.access = async () => ({ token: 'token-del-dueño', secret: owner.localSecret() });
-    remote(owner);
-    const { code } = await owner.add('Yo 2');
-    assert.equal(data.invitados[1].llave, undefined);
-    await owner.setAdmin('Yo 2', true);
-    assert.ok(data.invitados[1].llave && data.invitados[1].codigo);
-    assert.ok(!JSON.stringify(data).includes('token-del-dueño') && !JSON.stringify(data).includes(code));
-    // En otra compu, "Yo 2" entra con su código y abre la llave.
-    const dir = path.join(tmp, 'inv-yo2');
-    fs.mkdirSync(dir, { recursive: true });
-    const gh = new GithubAccess({ dataDir: dir });
-    gh.configured = () => true;
-    gh.invited = async () => data.invitados;
-    assert.equal((await gh.check({ code })).admin, true);
-    const key = await gh.adminKey();
-    assert.equal(key.token, 'token-del-dueño');
-    // Sin gh, esa compu usa la llave: ve los códigos e invita como el dueño.
-    const mine = new Invites({ dir, github: gh });
-    mine.ghCanPush = async () => false;
-    mine.canPush = async (token) => token === 'token-del-dueño';
-    remote(mine);
-    const list = await mine.list();
-    assert.deepEqual(list.map((i) => [i.nombre, i.admin, i.code]), [['Dueño', true, null], ['Yo 2', true, code]]);
-    const other = await mine.add('Amigo');
-    await mine.setAdmin('Amigo', true);
-    assert.ok(data.invitados[2].llave);
-    // El dueño ve el código de quien invitó el otro admin.
-    assert.equal((await owner.list()).find((i) => i.nombre === 'Amigo').code, other.code);
-    // Al sacarle el admin, se le saca la llave.
-    await owner.setAdmin('Amigo', false);
-    assert.equal(data.invitados[2].llave, undefined);
-    // Un admin que entró con una Bloque vieja (sin el código guardado) lo pone una vez.
-    await gh.save({ code: undefined });
-    assert.deepEqual(await gh.adminKey(), { needsCode: true });
-    await assert.rejects(gh.rememberCode('BLOQ-ZZZZ-ZZZZ'), /no es tu código/);
-    await gh.rememberCode(code.toLowerCase());
-    assert.equal((await gh.adminKey()).token, 'token-del-dueño');
-  });
-
-  await test('Roles: el dueño elige admins y no se puede quedar afuera', async () => {
-    const { Invites } = core('invites');
-    const inv = new Invites({ dir: path.join(tmp, 'roles') });
-    let data = { invitados: [{ nombre: 'Dueño', hash: 'a', admin: true }, { nombre: 'Amigo', hash: 'b' }] };
-    inv.access = async () => ({ token: 't', secret: null });
-    inv.read = async () => ({ sha: '1', data: JSON.parse(JSON.stringify(data)) });
-    inv.write = async (file) => ((data = file.data), file);
-    await inv.setAdmin('amigo', true);
-    assert.deepEqual((await inv.list()).map((i) => [i.admin, i.owner]), [[true, true], [true, false]]);
-    await assert.rejects(inv.setAdmin('Dueño', false), /dueño/);
-    await assert.rejects(inv.remove('Dueño'), /dueño/);
-    await assert.rejects(inv.setAdmin('Nadie', true), /No hay nadie/);
-    await inv.setAdmin('Amigo', false);
-    assert.equal(data.invitados[1].admin, undefined);
-    await inv.setAdmin('Amigo', true);
-    await inv.remove('Amigo');
-    assert.equal(data.invitados.length, 1);
-  });
-
-  await test('Roles: el código dice si es admin, también sin internet', async () => {
-    const { GithubAccess, codeHash } = core('github');
-    const dir = path.join(tmp, 'roles-gh');
-    fs.mkdirSync(dir, { recursive: true });
-    const gh = new GithubAccess({ dataDir: dir });
-    gh.configured = () => true;
-    let list = [{ nombre: 'Amigo', hash: codeHash('BLOQ-1'), admin: true }];
-    gh.invited = async () => list;
-    assert.equal((await gh.check({ code: 'BLOQ-1' })).admin, true);
-    const online = gh.invited;
-    gh.invited = async () => { throw new Error('sin internet'); };
-    assert.equal((await gh.check()).admin, true);
-    gh.invited = online;
-    list = [{ nombre: 'Amigo', hash: codeHash('BLOQ-1') }];
-    assert.equal((await gh.check()).admin, false);
-    list = [];
-    assert.ok(!(await gh.check()).admin);
+    try {
+      const found = await gh.latest('win32-x64');
+      assert.equal(found.version, '0.7.0');
+      assert.equal(found.sha256, 'abc');
+      assert.equal((await gh.latest('win32-x64', { beta: true })).version, '0.8.0-beta.1');
+      assert.equal(await gh.latest('linux-x64'), null);
+      assert.ok(sent.url.includes('/repos/Toinco/bloque/releases'));
+      assert.ok(!('Authorization' in sent.headers));
+    } finally {
+      global.fetch = realFetch;
+    }
   });
 
   // ---------- Bugs que ya pasaron una vez ----------
@@ -1455,7 +1391,7 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     assert.deepStrictEqual(got.map((m) => [m.id, m.old]), [['viejo', true], ['nuevo', false]]);
   });
 
-  await test('Nombre de cada compu: el de la invitación, no el usuario de Windows', async () => {
+  await test('Nombre de cada compu: conserva el que tenía con invitación', async () => {
     const { Shared } = core('shared');
     const dir = path.join(tmp, 'nombre-invitado');
     fs.mkdirSync(dir, { recursive: true });
@@ -1466,8 +1402,6 @@ function fakeRegion(file, { inhabited = 0 } = {}) {
     const me = await s.me();
     assert.strictEqual(me.name, 'ALAN');
     assert.strictEqual(me.id, sinCodigo.id);
-    s.setInvitedName('TOMAS#x\n');
-    assert.strictEqual((await s.me()).name, 'TOMAS x');
   });
 
   await test('Java: no usa uno más viejo que el que pide la versión', () => {

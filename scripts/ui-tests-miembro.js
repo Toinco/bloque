@@ -100,7 +100,7 @@
     document.getElementById('open-app-settings').click();
     await wait(500);
     shows('app-sounds');
-    hides('app-import', 'app-export', 'app-cf-key', 'invites-card');
+    hides('app-import', 'app-export', 'app-cf-key');
     closeModal('modal-app');
   });
   await check('Aunque se salte la interfaz, no puede cambiar nada', async () => {
@@ -114,7 +114,6 @@
     await denied('group:addPhotos', id, []);
     await denied('photoGroups:remove', id, 'x');
     await denied('backups:restore', id, 'x');
-    await denied('invites:setAdmin', 'yo', true);
     await denied('client:prepare', id, { forGroup: true });
     await denied('client:groupExtras', id, { sodium: true });
     await denied('diagnose:fix', id, { kind: 'ram', ramMb: 1024 });

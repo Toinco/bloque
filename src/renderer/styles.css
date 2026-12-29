@@ -2793,50 +2793,6 @@ textarea {
   grid-column: 1 / -1;
 }
 
-/* Ajustes → Invitados */
-.invite-new {
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: 8px;
-  margin-top: 10px;
-  padding: 10px;
-  border: 1px solid var(--grass);
-  border-radius: var(--radius);
-  background: var(--grass-soft);
-}
-.invite-list {
-  display: grid;
-  gap: 6px;
-  margin-top: 10px;
-}
-.invite-row {
-  display: flex;
-  align-items: center;
-  gap: 8px;
-  padding: 6px 10px;
-  border: 1px solid var(--line);
-  border-radius: var(--radius);
-}
-.invite-row .grow {
-  min-width: 0;
-}
-.invite-row code {
-  font-family: var(--mono);
-  user-select: text;
-}
-.invite-admin {
-  display: inline-block;
-  margin: 0 6px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  font-size: 11px;
-  font-weight: 700;
-  color: var(--grass-ink);
-  background: var(--grass);
-  vertical-align: 1px;
-}
-
 /* Agregar mods, plugins o datapacks arrastrándolos a la pestaña */
 #tab-mods {
   position: relative;

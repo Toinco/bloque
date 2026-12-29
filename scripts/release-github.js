@@ -1,6 +1,5 @@
-// Publica la versión recién armada de Bloque en el repo privado bloque-releases
-// (solo las apps armadas; el código va a su propio repo).
-// Las apps de los invitados la encuentran ahí y se actualizan solas.
+// Sube el código y publica la versión recién armada de Bloque en los releases
+// del mismo repo. Las apps instaladas la encuentran ahí y se actualizan solas.
 //
 // Uso:
 //   1. Subí el número de "version" en package.json (ej. 0.4.0 → 0.4.1).
@@ -41,7 +40,7 @@ async function main() {
   })();
   if (exists) throw new Error(`La versión ${version} ya está publicada. Subí el número de "version" en package.json.`);
 
-  // El código de esta versión va a su repo (Toinco/bloque).
+  // El código de esta versión.
   if (run('git', ['status', '--porcelain'])) {
     run('git', ['add', '-A']);
     run('git', ['commit', '-m', `Bloque ${version}`]);

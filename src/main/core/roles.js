@@ -1,8 +1,8 @@
 // Quién puede hacer qué en Bloque.
 //
 // Hay dos roles: admin (todo) y miembro (prender, apagar lo que prendió en su
-// compu, mirar todo, hablar por el chat y votar). El rol viene de acceso.json,
-// que solo puede escribir el dueño (ver invites.js).
+// compu, mirar todo, hablar por el chat y votar). Hoy todos entran como
+// admin; el miembro se prueba en desarrollo con BLOQUE_ROLE=miembro.
 //
 // Lo que no está en esta lista es solo para admins: un canal nuevo queda
 // cerrado para los miembros hasta que se lo agregue acá a propósito.
@@ -60,7 +60,6 @@ const MEMBER_CALLS = new Set([
   'group:overview',
   'group:photos',
   'health:days',
-  'invites:state',
   'javatune:state',
   'map:info',
   'map:regions',

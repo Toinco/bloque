@@ -17,8 +17,7 @@ const { Activity } = require('./core/activity');
 const { Monitor } = require('./core/monitor');
 const { Worlds } = require('./core/world');
 const { Updater, runSelfInstall, INSTALL_ENV } = require('./core/updater');
-const { GithubAccess } = require('./core/github');
-const { Invites } = require('./core/invites');
+const { GithubReleases } = require('./core/github');
 const { playerStats } = require('./core/stats');
 const { diagnose } = require('./core/diagnose');
 const disk = require('./core/disk');
@@ -95,8 +94,6 @@ let activity = null;
 let monitor = null;
 let worlds = null;
 let updater = null;
-let github = null;
-let gateWin = null;
 let features = null;
 let awake = null;
 let p2p = null;
@@ -876,18 +873,6 @@ async function sharedLoop() {
   if (Date.now() - lastUpdateCheck > UPDATE_CHECK_MS) {
     lastUpdateCheck = Date.now();
     const before = updater.available && updater.available.version;
-    // Si el dueño borró este código, Bloque se cierra (con el server apagado).
-    if (gateEnabled()) {
-      const access = await github.check().catch(() => null);
-      if (access) setAdmin(access.admin);
-      if (access && access.ok && shared) shared.setInvitedName(access.name);
-      if (access && access.reason === 'denied' && !runner.proc) {
-        notify('Bloque', 'Tu código de invitación ya no está habilitado.');
-        quitAnyway = true;
-        app.quit();
-        return;
-      }
-    }
     const found = await updater.check(folders).catch(() => null);
     send('update:state', found);
     if (found && found.version !== before) {
@@ -1567,26 +1552,7 @@ function registerIpc() {
 
   handle('update:state', () => updater.available);
 
-  // Invitados: en la compu del dueño (permiso en GitHub) y en la de cada admin
-  // (con la llave que le deja el dueño, ver invites.js).
-  const invites = new Invites({ github });
-  handle('invites:state', async () => {
-    if (!isAdmin()) return { admin: false, list: [] };
-    const acc = await invites.access().catch(() => null);
-    if (acc && acc.needsCode) return { admin: false, needsCode: true, list: [] };
-    if (!acc || !acc.token) return { admin: false, list: [] };
-    return { admin: true, list: await invites.list() };
-  });
-  // Un admin que entró con una versión anterior de Bloque pone su código una vez.
-  handle('invites:unlock', async (code) => {
-    await github.rememberCode(String(code || ''));
-    await invites.access({ fresh: true });
-    return true;
-  });
   handle('role:get', () => ({ admin: isAdmin() }));
-  handle('invites:add', (name) => invites.add(name));
-  handle('invites:setAdmin', (name, on) => invites.setAdmin(name, on));
-  handle('invites:remove', (name) => invites.remove(name));
   handle('update:install', () => installUpdate());
 
   handle('open:external', async (key) => {
@@ -1908,75 +1874,12 @@ function buildMenu() {
   Menu.setApplicationMenu(Menu.buildFromTemplate(template));
 }
 
-// ---------- Entrada: solo cuentas de GitHub con acceso al repo ----------
+// ---------- Rol ----------
 
-// En desarrollo (npm start) no se pide, salvo con BLOQUE_GATE=1 para probarla.
-function gateEnabled() {
-  return github.configured() && (app.isPackaged || process.env.BLOQUE_GATE === '1');
-}
-
-// ¿Quien usa esta compu es admin? Lo dice su código de invitación. En desarrollo
-// sí, salvo con BLOQUE_ROLE=miembro para probar cómo lo ve un amigo.
-let adminByCode = false;
-
+// Cada uno es admin de su Bloque. En desarrollo, BLOQUE_ROLE=miembro muestra la
+// vista de solo mirar y prender (ver core/roles.js).
 function isAdmin() {
-  if (!gateEnabled()) return app.isPackaged || process.env.BLOQUE_ROLE !== 'miembro';
-  return adminByCode;
-}
-
-function setAdmin(on) {
-  const next = Boolean(on);
-  if (next === adminByCode) return;
-  adminByCode = next;
-  applog.log('rol', next ? 'admin' : 'miembro');
-  send('role:changed', { admin: isAdmin() });
-}
-
-// Muestra la pantalla de entrada hasta que pongan un código de invitación válido.
-// Devuelve false si la persona cerró la ventana sin entrar.
-async function passGate() {
-  if (!gateEnabled()) return true;
-  let status = await github.check();
-  if (status.ok) {
-    setAdmin(status.admin);
-    if (status && status.ok && shared) shared.setInvitedName(status.name);
-    return true;
-  }
-  return new Promise((resolve) => {
-    let done = false;
-    const finish = (ok) => {
-      if (done) return;
-      done = true;
-      ipcMain.removeHandler('gate:status');
-      ipcMain.removeHandler('gate:enter');
-      resolve(ok);
-    };
-    ipcMain.handle('gate:status', () => status);
-    ipcMain.handle('gate:enter', async (_e, code) => {
-      status = await github.check({ code: String(code || '') });
-      if (status.ok) {
-        setAdmin(status.admin);
-        if (status && status.ok && shared) shared.setInvitedName(status.name);
-        finish(true);
-      }
-      return status;
-    });
-    gateWin = new BrowserWindow({
-      width: 460,
-      height: 420,
-      resizable: false,
-      title: 'Bloque',
-      backgroundColor: '#101318',
-      titleBarStyle: process.platform === 'darwin' ? 'hiddenInset' : 'default',
-      webPreferences: { preload: path.join(__dirname, 'gate-preload.js'), contextIsolation: true, nodeIntegration: false, sandbox: true },
-    });
-    gateWin.setMenuBarVisibility(false);
-    gateWin.loadFile(path.join(__dirname, '..', 'renderer', 'gate.html'));
-    gateWin.on('closed', () => {
-      gateWin = null;
-      finish(false);
-    });
-  });
+  return app.isPackaged || process.env.BLOQUE_ROLE !== 'miembro';
 }
 
 app.whenReady().then(async () => {
@@ -1984,11 +1887,6 @@ app.whenReady().then(async () => {
   const dataDir = app.getPath('userData');
   applog.init(dataDir);
   applog.log('app', `Bloque ${app.getVersion()} en ${process.platform}-${process.arch}`);
-  github = new GithubAccess({ dataDir });
-  if (!(await passGate())) {
-    app.exit(0);
-    return;
-  }
   binDir = app.isPackaged ? path.join(process.resourcesPath, 'bin') : path.join(__dirname, '..', '..', 'bin');
   if (process.platform === 'darwin' && !app.isPackaged) app.dock.setIcon(path.join(__dirname, 'assets', 'icon.png'));
   store = new ServerStore(dataDir);
@@ -2001,7 +1899,7 @@ app.whenReady().then(async () => {
   activity = new Activity(dataDir, () => shared.me());
   monitor = new Monitor(runner, store);
   worlds = new Worlds(store, runner);
-  updater = new Updater({ app, dataDir, settings, machine: () => shared.me(), github });
+  updater = new Updater({ app, dataDir, settings, machine: () => shared.me(), github: new GithubReleases() });
   await settings.load();
   shared.hosting = hosting;
   p2p = new P2P({ dataDir, machine: () => shared.me() });
@@ -2165,7 +2063,6 @@ app.whenReady().then(async () => {
   setInterval(() => features.tick().catch(() => {}), AUTOMATION_MS);
   buildMenu();
   createWindow();
-  if (gateWin) gateWin.destroy();
   createTray();
   setInterval(() => automationTick().catch(() => {}), AUTOMATION_MS);
   setInterval(() => publicWatch().catch(() => {}), 60000);

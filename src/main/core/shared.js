@@ -369,20 +369,12 @@ class Shared {
       await fs.promises.mkdir(this.dataDir, { recursive: true });
       await writeJson(file, info);
     }
-    // Primero el nombre con el que lo invitaron (acceso.json, se guarda al poner
-    // el código): así cada uno aparece como ALAN o TOMAS, y no como el usuario de
-    // Windows, que casi siempre es "Usuario".
+    // Quien usaba Bloque con invitación conserva el nombre que ya tenía
+    // (acceso.json, de las versiones anteriores a la 0.6).
     const access = await readJson(path.join(this.dataDir, 'acceso.json'));
     const invited = cleanPersonName(access && access.name);
     this.machine = { id: info.id, name: cleanPersonName(info.name) || invited || defaultMachineName() };
     return this.machine;
-  }
-
-  // Al entrar con el código (o si el dueño le cambia el nombre) se usa enseguida.
-  setInvitedName(name) {
-    const clean = cleanPersonName(name);
-    if (!clean || !this.machine) return;
-    this.machine = { ...this.machine, name: clean };
   }
 
   // Una cosa por vez con cada server (prenderlo, guardarlo al apagarse, cambiarlo
